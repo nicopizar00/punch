@@ -64,6 +64,8 @@ fi
 set -- run "$script"
 if [ -n "$config" ]; then
   set -- "$@" --config "$options_dir/$config.json"
+  # Tells loadOptions in the script that the config JSON is the load.
+  export PUNCH_LOAD=config
 fi
 for pair in $extra_env; do
   case $pair in

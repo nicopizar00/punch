@@ -91,6 +91,14 @@ class K6RunScriptTests(unittest.TestCase):
         self.assertEqual(self.run_script().returncode, 0)
         self.assertNotIn("--config", self.k6_args())
 
+    def test_a_config_marks_the_load_as_config(self) -> None:
+        self.run_script(config="5-iterations")
+        self.assertIn("PUNCH_LOAD=config", self.env_file.read_text())
+
+    def test_no_config_leaves_the_load_unset(self) -> None:
+        self.run_script()
+        self.assertNotIn("PUNCH_LOAD=", self.env_file.read_text())
+
     def test_forwarded_extra_env_becomes_k6_env_flags(self) -> None:
         result = self.run_script(
             forward="EXPECT_TEMPERATURE ORDER_COOL_DOWN_SECONDS",
