@@ -101,8 +101,12 @@ class MenuTests(unittest.TestCase):
             },
         )
         self.environment_patch.start()
+        # The fake docker writes no k6 summary, so the applied-load proof is stubbed.
+        self.applied_patch = patch("punch.execution.applied_load_failure", return_value=None)
+        self.applied_patch.start()
 
     def tearDown(self) -> None:
+        self.applied_patch.stop()
         self.environment_patch.stop()
         self.temporary_directory.cleanup()
 
@@ -145,6 +149,7 @@ class MenuTests(unittest.TestCase):
                 if sizing
                 else "  sizing: {}\n"
             )
+        data += "  outputs:\n    summary:\n      path: summary.json\n"
         path = self.root / f"{name}.yaml"
         path.write_text(
             JOB_TEMPLATE.format(
@@ -784,13 +789,21 @@ class MenuTests(unittest.TestCase):
         return self.root / "state"
 
     def assertSizedRun(self, call: list[str], iterations: int, vus: int = 1) -> None:
-        sized = self.state_dir / "k6-config-producer.json"
-        self.assertRunsWithConfig(call, sized)
+        self.assertNotIn("--config", call)
+        variables = dict(part.split("=", 1) for part in call if part.startswith("PUNCH_LOAD"))
         self.assertEqual(
-            json.loads(sized.read_text(encoding="utf-8")), {"vus": vus, "iterations": iterations}
+            variables,
+            {
+                "PUNCH_LOAD": "parameters",
+                "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+                "PUNCH_LOAD_VUS": str(vus),
+                "PUNCH_LOAD_ITERATIONS": str(iterations),
+                "PUNCH_LOAD_MAX_DURATION": "300s",
+            },
         )
+        self.assertFalse((self.state_dir / "k6-config-producer.json").exists())
 
-    def test_sized_run_writes_a_producer_config_without_asking(self) -> None:
+    def test_sized_run_passes_producer_parameters_without_asking(self) -> None:
         self.write_sized_pair()
         # top-level, job (producer=1), base URL (0), mode (size=1), preset (5-iterations=0)
         rc, calls, text, prompt = self.run_sized(0, 1, 0, 1, 0)
@@ -816,12 +829,12 @@ class MenuTests(unittest.TestCase):
         )
         for line in (
             '[punch] sizing for consumer ("orders")',
-            "[punch] sizing producer for consumer (5-iterations)",
-            "  rows needed   : 5  (shared-iterations vus=1 iterations=5)",
+            "[punch] sizing producer for consumer (config 5-iterations.json: shared-iterations: 5 iterations shared by 1 VU (max 5m))",
+            "  rows needed   : 5  (config 5-iterations.json: shared-iterations: 5 iterations shared by 1 VU (max 5m))",
             "  margin 15%   : 6 producer iterations",
             "  producer VUS  : 1  (~6s of 270s budget)",
             '[punch] writing "orders" (sized for consumer)',
-            "[punch] orders ready (6 rows); run consumer next with 5-iterations.",
+            "[punch] orders ready (6 rows); run consumer next with --config ",
         ):
             self.assertIn(line, text)
         self.assertNotIn("warning", text)
@@ -863,7 +876,7 @@ class MenuTests(unittest.TestCase):
         rc, _, text, _ = self.run_sized(0, 1, 0, 1, 0, rows=3)
         self.assertEqual(rc, 0)
         self.assertIn('[punch] warning: "orders" has 3 rows; consumer needs 5', text)
-        self.assertIn("[punch] orders ready (3 rows); run consumer next with 5-iterations.", text)
+        self.assertIn("[punch] orders ready (3 rows); run consumer next with --config ", text)
 
     def test_options_as_usual_keeps_preset_and_produce_prompt(self) -> None:
         self.write_sized_pair()
@@ -893,7 +906,7 @@ class MenuTests(unittest.TestCase):
         [call] = self.fake_docker_calls()
         self.assertIn("/scripts/producer.js", call)
         self.assertSizedRun(call, 6)
-        self.assertIn("[punch] orders ready (6 rows); run consumer next with 5-iterations.", text)
+        self.assertIn("[punch] orders ready (6 rows); run consumer next with --config ", text)
         self.assertNotIn("[punch] orders ready; run consumer next.", text)
 
     def test_target_picker_lists_each_sized_target(self) -> None:
@@ -917,7 +930,7 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(calls[4][1]["title"], "Size for which target?")
         [call] = self.fake_docker_calls()
         self.assertSizedRun(call, 5)  # other: margin 0
-        self.assertIn("[punch] orders ready (5 rows); run other next with 5-iterations.", text)
+        self.assertIn("[punch] orders ready (5 rows); run other next with --config ", text)
 
     def write_chain(self, *, options: bool = True) -> None:
         """cart writes carts for orders; orders writes orders for status."""
@@ -977,12 +990,10 @@ class MenuTests(unittest.TestCase):
             self.assertIn(line, text)
         cart, orders, status = self.fake_docker_calls()
         self.assertIn("/scripts/cart.js", cart)
-        self.assertRunsWithConfig(cart, self.state_dir / "k6-config-cart.json")
-        self.assertRunsWithConfig(orders, self.state_dir / "k6-config-orders.json")
+        self.assertSizedRun(cart, 7)
+        self.assertSizedRun(orders, 6)
         self.assertRunsWithConfig(status, self.root_options_dir() / "5-iterations.json")
         self.assertIn(f"BASE_URL={DEFAULT_BASE_URL}", status)
-        self.assertEqual(self.read_state("k6-config-cart.json"), {"vus": 1, "iterations": 7})
-        self.assertEqual(self.read_state("k6-config-orders.json"), {"vus": 1, "iterations": 6})
         evidence = self.read_state("punch-workflow.json")
         self.assertTrue(evidence["passed"])
         self.assertEqual(
@@ -1018,8 +1029,9 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(len(calls), 4)
         self.assertIn("  step 3  status  script options  (reads orders from step 2)", text)
         # status's script options run 1 iteration: orders ceil(1 x 1.15) = 2, cart 3.
-        self.assertEqual(self.read_state("k6-config-orders.json"), {"vus": 1, "iterations": 2})
-        self.assertEqual(self.read_state("k6-config-cart.json"), {"vus": 1, "iterations": 3})
+        cart, orders, _ = self.fake_docker_calls()
+        self.assertSizedRun(orders, 2)
+        self.assertSizedRun(cart, 3)
         *_, status = self.fake_docker_calls()
         self.assertNotIn("--config", status)
 

@@ -188,7 +188,8 @@ class PlanTests(WorkflowCase):
         cart, orders, _status = plan.steps
         # status reads 5 rows; orders runs ceil(5 x 1.15) = 6; cart ceil(6 x 1.15) = 7.
         self.assertEqual((orders.sizing.rows_needed, cart.sizing.rows_needed), (5, 6))
-        self.assertEqual(cart.config, {"vus": 1, "iterations": 7})
+        self.assertEqual(cart.sizing.load.parameters.values["iterations"], 7)
+        self.assertEqual(cart.sizing.load.parameters.values["vus"], 1)
         self.assertEqual((cart.rows_needed, orders.rows_needed), ({"carts": 6}, {"orders": 5}))
 
     def test_a_duration_load_sizes_both_producers(self) -> None:
@@ -402,14 +403,11 @@ class RunTests(WorkflowCase):
         self.assertEqual(orders["produce"], ("orders",))
         self.assertEqual(status["data_overrides"], {"orders": data / "orders.csv"})
         self.assertEqual(status["produce"], ())
-        self.assertEqual(cart["load"].config, self.state_dir / "k6-config-cart.json")
-        self.assertEqual(orders["load"].config, self.state_dir / "k6-config-orders.json")
-        self.assertEqual(status["load"].config, self.iterations_5)
+        self.assertEqual(cart["load"].parameters.values["iterations"], 7)
+        self.assertEqual(orders["load"].parameters.values["iterations"], 6)
+        self.assertEqual(status["load"].config, self.iterations_5.resolve())
         self.assertTrue(all(kwargs["docker_run_confirmed"] for _, kwargs in self.calls))
-        self.assertEqual(
-            json.loads((self.state_dir / "k6-config-cart.json").read_text(encoding="utf-8")),
-            {"vus": 1, "iterations": 7},
-        )
+        self.assertFalse((self.state_dir / "k6-config-cart.json").exists())
         self.assertEqual(evidence["version"], 1)
         self.assertEqual((evidence["outcome"], evidence["passed"]), ("passed", True))
         self.assertEqual(evidence["jobs"], ["cart", "orders", "status"])
@@ -571,14 +569,14 @@ class RunTests(WorkflowCase):
         self.outcomes = self.passing()
         with patch.object(Path, "cwd", return_value=self.root):
             _code, _text, evidence = self.run_plan([AUTO, AUTO, self.iterations_5])
-        self.assertEqual(evidence["steps"][0]["config"], "state/k6-config-cart.json")
+        self.assertIsNone(evidence["steps"][0]["config"])
+        self.assertEqual(evidence["steps"][2]["config"], "5-iterations.json")
         self.assertEqual(evidence["steps"][0]["load"], "auto")
         self.assertEqual(evidence["steps"][2]["load"], "5-iterations.json")
         self.calls.clear()
         _code, _text, evidence = self.run_plan([AUTO, AUTO, self.iterations_5])
-        self.assertEqual(
-            evidence["steps"][0]["config"], str(self.state_dir / "k6-config-cart.json")
-        )
+        self.assertIsNone(evidence["steps"][0]["config"])
+        self.assertEqual(evidence["steps"][2]["config"], str(self.iterations_5))
 
     def test_a_failed_step_prints_why_and_where_the_workflow_stopped(self) -> None:
         self.outcomes = {**self.passing(), "orders": (99, False, {})}

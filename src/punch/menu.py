@@ -32,7 +32,7 @@ from punch.execution import (
     used_data_paths,
 )
 from punch.job import JobError, K6Job, load_job, read_k6_config
-from punch.load import DEFAULT_LOAD, config_load
+from punch.load import DEFAULT_LOAD, LoadError, config_load
 from punch.sizing import (
     SizingError,
     SizingPlan,
@@ -42,7 +42,6 @@ from punch.sizing import (
     size_producer,
     sizing_pairs,
     summary_lines,
-    write_producer_config,
 )
 from punch.workflow import (
     AUTO,
@@ -261,16 +260,16 @@ def _choose_target_preset(job: K6Job, target: str, catalog, paths: List[Path]) -
     plans: List[Optional[SizingPlan]] = []
     for path in paths:
         try:
-            plan = size_producer(job, target, catalog, read_k6_config(path), preset=path.stem)
-        except (SizingError, JobError) as error:
+            plan = size_producer(job, target, catalog, config_load(path))
+        except (SizingError, LoadError) as error:
             entries.append(f"{path.stem}  (not estimable: {error})")
             plans.append(None)
         else:
             entries.append(path.stem)
             plans.append(plan)
     # The cursor starts on the target's own default config when it is a preset.
-    target_config = catalog.jobs[target].k6_baseline
-    cursor = next((index for index, path in enumerate(paths) if path.resolve() == target_config), 0)
+    baseline = catalog.jobs[target].k6_baseline
+    cursor = next((index for index, path in enumerate(paths) if path.resolve() == baseline), 0)
     while True:
         cursor = _select(entries, f"Load options for {target}:", cursor_index=cursor)
         plan = plans[cursor]
@@ -412,10 +411,10 @@ def _run_job_menu(jobs_dir: Path, options_dir: Optional[Path], state_dir: Path) 
     environment = dict(os.environ)
     if base_url is not None:
         environment["BASE_URL"] = base_url
-    if sized is not None:
-        config = write_producer_config(sized, state_dir)
 
-    if config is not None:
+    if sized is not None:
+        load = sized.load
+    elif config is not None:
         load = config_load(config)
     elif job.k6_baseline is not None:
         load = config_load(job.k6_baseline)

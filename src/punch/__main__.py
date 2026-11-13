@@ -28,7 +28,7 @@ from punch.data_plan import (
     switch_hint,
 )
 from punch.job import K6Job
-from punch.load import DEFAULT_LOAD, Load, config_load
+from punch.load import DEFAULT_LOAD, Load, LoadError, baseline_load, config_load
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPORTS_DIR = REPO_ROOT / "reports"
@@ -279,7 +279,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         size_producer,
         sizing_evidence,
         summary_lines,
-        write_producer_config,
     )
 
     started = datetime.now(timezone.utc).isoformat()
@@ -375,17 +374,16 @@ def cmd_run(args: argparse.Namespace) -> int:
         sized_job = runnable[0]
         try:
             catalog = load_catalog(sized_job.source_path.parent)
-            # --config names the target's shape here; the producer runs sized.
+            # --config names the target's load here; the producer runs sized.
             target = catalog.jobs.get(size_for)
-            target_config = config_path or (target.k6_baseline if target is not None else None)
-            sizing_plan = size_producer(
-                sized_job,
-                size_for,
-                catalog,
-                read_k6_config(target_config) if target_config is not None else {},
-                preset=target_config.stem if target_config is not None else None,
-            )
-        except (CatalogError, SizingError, JobError) as error:
+            if config_path is not None:
+                target_load = config_load(config_path)
+            elif target is not None and target.k6_baseline is not None:
+                target_load = baseline_load(target)
+            else:
+                target_load = DEFAULT_LOAD
+            sizing_plan = size_producer(sized_job, size_for, catalog, target_load)
+        except (CatalogError, SizingError, JobError, LoadError) as error:
             print(f"[punch] {error}", file=sys.stderr, flush=True)
             results.append(
                 _evidence_result(
@@ -443,9 +441,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 break
             continue
         choices = plan.optional_choices if plan is not None else preset
-        config = config_path
         if sizing_plan is not None:
-            config = write_producer_config(sizing_plan, STATE_DIR)
             for line in summary_lines(sizing_plan):
                 print(line, flush=True)
             row_counts = {
@@ -463,7 +459,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             optional_choices=choices,
             producers_of=catalog.producers_of,
             log_path=LOGS_DIR / f"k6-{job.name}.log",
-            load=_load_for(job, config),
+            load=sizing_plan.load if sizing_plan is not None else _load_for(job, config_path),
         )
         produced = {
             dataset.dataset: dataset.record_count
@@ -477,7 +473,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 switched_from=switched_from,
                 data_sources=data_sources(job, overrides, choices),
                 sizing=sizing_evidence(sizing_plan, produced) if sizing_plan is not None else None,
-                config=config or job.k6_baseline,
+                config=None if sizing_plan is not None else config_path or job.k6_baseline,
             )
         )
         if result.passed and switched_from:

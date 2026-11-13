@@ -30,14 +30,14 @@ from punch.execution import (
     print_metrics,
 )
 from punch.job import JobError, K6Job, read_k6_config
-from punch.load import DEFAULT_LOAD, config_load
+from punch.load import DEFAULT_LOAD, LoadError, config_load
+from punch.load import Load as LoadSpec
 from punch.sizing import (
     SizingError,
     SizingPlan,
     rows_needed,
     size_producer,
     sizing_evidence,
-    write_producer_config,
 )
 
 # A step's load: AUTO (sized for its reader when Punch can size the pair), a
@@ -51,10 +51,7 @@ class WorkflowStep:
     number: int
     job: K6Job
     load: Load
-    # The k6 options this step runs with (a sized step's generated config).
-    config: dict[str, Any] = field(default_factory=dict)
-    # The file passed as `--config`; None for script options or until a sized
-    # config is written.
+    # The file passed as `--config`; None for a sized step or script options.
     config_path: Path | None = None
     sizing: SizingPlan | None = None
     sized_for: int | None = None
@@ -177,7 +174,7 @@ def _select_steps(
         step = WorkflowStep(number, job, load)
         if isinstance(load, Path):
             try:
-                step.config = read_k6_config(load)
+                read_k6_config(load)
             except JobError as error:
                 plan.errors.append(f"step {number} {name}: {error}")
                 continue
@@ -245,6 +242,15 @@ def _sizing_reader(step: WorkflowStep, by_number: dict[int, WorkflowStep]) -> Wo
     return min(candidates, key=lambda reader: reader.number, default=None)
 
 
+def _step_load(step: WorkflowStep) -> LoadSpec:
+    """The load a step runs: its sized parameters, its config file, or the default."""
+    if step.sizing is not None:
+        return step.sizing.load
+    if step.config_path is not None:
+        return config_load(step.config_path)
+    return DEFAULT_LOAD
+
+
 def _resolve_configs(catalog: JobCatalog, plan: WorkflowPlan) -> None:
     """Resolve each step's k6 options from the last step back, sizing AUTO writers."""
     by_number = {step.number: step for step in plan.steps}
@@ -253,25 +259,22 @@ def _resolve_configs(catalog: JobCatalog, plan: WorkflowPlan) -> None:
             continue  # read when the step was selected
         reader = _sizing_reader(step, by_number) if step.load == AUTO else None
         if reader is not None:
-            preset = reader.config_path.stem if reader.config_path is not None else None
             try:
-                sizing = size_producer(step.job, reader.name, catalog, reader.config, preset=preset)
-            except SizingError as error:
+                sizing = size_producer(step.job, reader.name, catalog, _step_load(reader))
+            except (SizingError, LoadError) as error:
                 plan.warnings.append(
                     f"step {step.number} {step.name}: not sized for step {reader.number} "
                     f"({error}); it runs its default config"
                 )
             else:
                 step.sizing, step.sized_for = sizing, reader.number
-                step.config = dict(sizing.config)
                 continue
         step.config_path = step.job.k6_baseline
-        step.config = read_k6_config(step.config_path) if step.config_path is not None else {}
     for step in plan.steps:
         for dataset, readers in step.readers.items():
             reader = by_number[readers[0]]
             try:
-                step.rows_needed[dataset] = rows_needed(reader.job, reader.config)
+                step.rows_needed[dataset] = rows_needed(reader.job, _step_load(reader))
             except SizingError:
                 pass
 
@@ -319,9 +322,6 @@ def run_workflow(
     output = stdout if stdout is not None else sys.stdout
     errors = stderr if stderr is not None else sys.stderr
     terminal = stdin if stdin is not None else sys.stdin
-    for step in plan.steps:
-        if step.sizing is not None:
-            step.config_path = write_producer_config(step.sizing, state_dir)
     evidence = _evidence(plan)
     path = state_dir / EVIDENCE_NAME
     _write_evidence(path, evidence)
@@ -344,9 +344,7 @@ def run_workflow(
                 optional_choices=_optional_choices(step),
                 producers_of=catalog.producers_of,
                 docker_run_confirmed=True,
-                load=(
-                    config_load(step.config_path) if step.config_path is not None else DEFAULT_LOAD
-                ),
+                load=_step_load(step),
             )
         except KeyboardInterrupt:
             record["status"] = "interrupted"
