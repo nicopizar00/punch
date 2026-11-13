@@ -25,6 +25,20 @@ arguments = Path(os.environ["FAKE_DOCKER_ARGS"])
 with arguments.open("a", encoding="utf-8") as file:
     file.write(json.dumps(sys.argv[1:]) + "\\n")
 
+sys.path.insert(0, os.environ["FAKE_DOCKER_SRC"])
+from punch.load import parameters_from_environment, scenario
+
+# A parameters load is proved by the k6 summary; write what a faithful script would.
+pairs = {}
+for index, argument in enumerate(sys.argv):
+    if argument == "-e" and sys.argv[index + 1].startswith("PUNCH_LOAD"):
+        name, _, value = sys.argv[index + 1].partition("=")
+        pairs[name] = value
+if pairs.get("PUNCH_LOAD") == "parameters":
+    parameters = parameters_from_environment(pairs)
+    record = {"punchLoad": {"source": "parameters", "scenario": scenario(parameters)}}
+    Path("summary.json").write_text(json.dumps(record), encoding="utf-8")
+
 sequence_path = Path(os.environ["FAKE_DOCKER_EXIT_SEQUENCE"])
 sequence = json.loads(sequence_path.read_text(encoding="utf-8"))
 exit_code = sequence.pop(0) if sequence else 0
@@ -49,6 +63,9 @@ spec:
   k6:
     script: /scripts/plain-fixture.js
 """
+
+
+SUMMARY_JOB = PLAIN_JOB + "  outputs:\n    summary:\n      path: summary.json\n"
 
 
 class TtyInput(io.StringIO):
@@ -100,6 +117,7 @@ class CliTests(unittest.TestCase):
             "PATH": f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
             "FAKE_DOCKER_ARGS": str(self.args_path),
             "FAKE_DOCKER_EXIT_SEQUENCE": str(self.exit_sequence_path),
+            "FAKE_DOCKER_SRC": str(Path(__file__).resolve().parents[1] / "src"),
         }
         self.module_patch = patch.multiple(
             "punch.__main__", STATE_DIR=self.state_dir, LOGS_DIR=self.logs_dir
@@ -109,12 +127,8 @@ class CliTests(unittest.TestCase):
         self.environment_patch.start()
         self.stdin_patch = patch("sys.stdin", io.StringIO())
         self.stdin_patch.start()
-        # The fake docker writes no k6 summary, so the applied-load proof is stubbed.
-        self.applied_patch = patch("punch.execution.applied_load_failure", return_value=None)
-        self.applied_patch.start()
 
     def tearDown(self) -> None:
-        self.applied_patch.stop()
         self.stdin_patch.stop()
         self.environment_patch.stop()
         self.module_patch.stop()
@@ -584,13 +598,18 @@ class CliTests(unittest.TestCase):
         self.consumer_path.write_text(consumer + target_sizing, encoding="utf-8")
 
     def run_size_for(
-        self, target: str = "data-consumer", config: dict | None = None, **environment: str
+        self,
+        target: str = "data-consumer",
+        config: dict | None = None,
+        extra: list[str] | None = None,
+        **environment: str,
     ):
         os.environ.update({"RUN_ID": "run-1", **environment})
         arguments = ["run", str(self.producer_path), "--size-for", target]
 
         if config is not None:
             arguments += ["--config", str(self.write_config("target-shape", config))]
+        arguments += extra or []
         output = io.StringIO()
         with patch("sys.stdout", output), patch("sys.stderr", output):
             rc = main(arguments)
@@ -630,10 +649,10 @@ class CliTests(unittest.TestCase):
         )
         self.assertEqual(self.evidence()["results"][0]["config"], "flows/five.json")
 
-    def test_job_config_is_the_default(self) -> None:
+    def test_baseline_flag_selects_the_job_baseline(self) -> None:
         config = self.write_config("default", self.iterations(5))
         self.job_path.write_text(PLAIN_JOB + "    baseline: flows/default.json\n", encoding="utf-8")
-        self.assertEqual(main(["run", str(self.job_path)]), 0)
+        self.assertEqual(main(["run", str(self.job_path), "--baseline"]), 0)
         [call] = self.fake_docker_calls()
         self.assertIn(f"{config.resolve()}:/punch/k6-config.json:ro", call)
         self.assertEqual(call[-2:], ["--config", "/punch/k6-config.json"])
@@ -651,6 +670,49 @@ class CliTests(unittest.TestCase):
             with self.subTest(path=path.name), patch("sys.stderr", io.StringIO()):
                 self.assertEqual(main(["run", str(self.job_path), "--config", str(path)]), 1)
         self.assertEqual(self.compose_run_count(), 0)
+
+    def test_quick_reaches_compose_as_parameters(self) -> None:
+        self.job_path.write_text(SUMMARY_JOB, encoding="utf-8")
+        self.assertEqual(main(["run", str(self.job_path), "--quick"]), 0)
+        [call] = self.fake_docker_calls()
+        self.assertIn("PUNCH_LOAD=parameters", call)
+        self.assertIn("PUNCH_LOAD_ITERATIONS=5", call)
+        load = self.evidence()["results"][0]["load"]
+        self.assertEqual((load["name"], load["source"]), ("quick", "parameters"))
+
+    def test_bare_run_is_the_default_load(self) -> None:
+        self.assertEqual(main(["run", str(self.job_path)]), 0)
+        result = self.evidence()["results"][0]
+        self.assertEqual(result["load"]["name"], "default")
+        self.assertNotIn("config", result)
+
+    def test_bundled_fixture_with_quick_fails_before_docker(self) -> None:
+        with patch("sys.stderr", io.StringIO()):
+            rc = main(["run", str(self.job_path), "--quick"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.compose_run_count(), 0)
+        self.assertIn("outputs.summary", self.evidence()["results"][0]["failure"])
+
+    def test_size_for_reads_the_target_load_from_flags(self) -> None:
+        self.make_sizable()
+        os.environ.update({"RUN_ID": "run-1", "FAKE_DOCKER_STDOUT": "[DATA carts] c,p,s"})
+        arguments = ["run", str(self.producer_path), "--size-for", "data-consumer"]
+        arguments += ["--executor", "shared-iterations", "--iterations", "4", "--vus", "2"]
+        with patch("sys.stdout", io.StringIO()):
+            self.assertEqual(main(arguments), 0)
+        self.assertEqual(self.sized_load(), self.sized_variables(5, 1))
+        result = self.evidence()["results"][0]
+        self.assertEqual(result["sizing"]["targetLoad"]["name"], "parameters")
+        self.assertEqual(result["sizing"]["rowsNeeded"], 4)
+        self.assertEqual(result["load"]["name"], "parameters")
+
+    def test_stray_value_flag_fails_before_docker(self) -> None:
+        arguments = ["run", str(self.job_path), "--executor", "constant-vus"]
+        arguments += ["--duration", "1m", "--rate", "2"]
+        with patch("sys.stderr", io.StringIO()):
+            self.assertEqual(main(arguments), 1)
+        self.assertEqual(self.compose_run_count(), 0)
+        self.assertIn("--rate", self.evidence()["results"][0]["failure"])
 
     def test_size_for_runs_the_producer_as_sized_parameters(self) -> None:
         self.make_sizable()
@@ -689,9 +751,9 @@ class CliTests(unittest.TestCase):
         )
         self.assertIn("[punch] carts ready (5 rows); run data-consumer next with --config ", text)
 
-    def test_size_for_defaults_to_the_target_config(self) -> None:
+    def test_size_for_baseline_reads_the_target_baseline(self) -> None:
         self.make_sizable(target_config=self.iterations(8))
-        rc, text = self.run_size_for(FAKE_DOCKER_STDOUT="[DATA carts] c,p,s")
+        rc, text = self.run_size_for(extra=["--baseline"], FAKE_DOCKER_STDOUT="[DATA carts] c,p,s")
         self.assertEqual(rc, 0)
         self.assertEqual(self.sized_load(), self.sized_variables(10, 1))
         self.assertIn(

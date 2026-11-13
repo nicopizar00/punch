@@ -138,8 +138,8 @@ def size_producer(
     """Size `producer` for one `target_name` run with `target_load`."""
     if not is_sizable_producer(producer):
         raise SizingError(
-            f"{producer.name} is not a sizable producer: needs sizing.iterationSeconds "
-            "and sizing.maxSeconds"
+            f"{producer.name} is not a sizable producer: needs sizing.iterationSeconds, "
+            "sizing.maxSeconds, and outputs.summary"
         )
     assert producer.sizing is not None
     products = producer.data.produces if producer.data is not None else ()

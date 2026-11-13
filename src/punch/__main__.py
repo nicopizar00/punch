@@ -27,8 +27,7 @@ from punch.data_plan import (
     plan_data,
     switch_hint,
 )
-from punch.job import K6Job
-from punch.load import DEFAULT_LOAD, Load, LoadError, baseline_load, config_load
+from punch.load import Load, LoadError, add_load_arguments, load_evidence, load_from_arguments
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPORTS_DIR = REPO_ROOT / "reports"
@@ -43,15 +42,6 @@ BUNDLED_JOBS = {
     "journey": BUNDLED_JOB_DIR / "journey.yaml",
     "bff-checkout-journey": BUNDLED_JOB_DIR / "bff-checkout-journey.yaml",
 }
-
-
-def _load_for(job: K6Job, config: Path | None) -> Load:
-    """The config path, else the job's baseline, else the default load."""
-    if config is not None:
-        return config_load(config)
-    if job.k6_baseline is not None:
-        return config_load(job.k6_baseline)
-    return DEFAULT_LOAD
 
 
 def _ensure_dirs() -> None:
@@ -224,7 +214,7 @@ def _evidence_result(
     switched_from: tuple[str, ...] = (),
     data_sources: dict[str, str] | None = None,
     sizing: dict | None = None,
-    config: Path | None = None,
+    load: Load | None = None,
 ) -> dict:
     return {
         "test": job.name,
@@ -246,7 +236,8 @@ def _evidence_result(
         **({"switchedFrom": list(switched_from)} if switched_from else {}),
         **({"dataSources": data_sources} if data_sources else {}),
         **({"sizing": sizing} if sizing else {}),
-        **({"config": _evidence_path(job, config)} if config is not None else {}),
+        **({"load": load_evidence(load)} if load is not None else {}),
+        **({"config": _evidence_path(job, load.config)} if load and load.config else {}),
     }
 
 
@@ -270,7 +261,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         used_data_paths,
         validate_produce,
     )
-    from punch.job import JobError, read_k6_config
+    from punch.job import JobError
     from punch.sizing import (
         SizingError,
         input_warnings,
@@ -290,11 +281,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             flush=True,
         )
         return 1
-    config_path = Path(args.config).resolve() if args.config else None
     try:
         jobs = _load_selected_jobs(args.selector)
-        if config_path is not None:
-            read_k6_config(config_path)
     except JobError as error:
         print(f"[punch] {error}", file=sys.stderr, flush=True)
         return 1
@@ -374,14 +362,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         sized_job = runnable[0]
         try:
             catalog = load_catalog(sized_job.source_path.parent)
-            # --config names the target's load here; the producer runs sized.
-            target = catalog.jobs.get(size_for)
-            if config_path is not None:
-                target_load = config_load(config_path)
-            elif target is not None and target.k6_baseline is not None:
-                target_load = baseline_load(target)
-            else:
-                target_load = DEFAULT_LOAD
+            # The load flags describe the target's load here; the producer runs sized.
+            target_load = load_from_arguments(args, catalog.jobs.get(size_for, sized_job))
             sizing_plan = size_producer(sized_job, size_for, catalog, target_load)
         except (CatalogError, SizingError, JobError, LoadError) as error:
             print(f"[punch] {error}", file=sys.stderr, flush=True)
@@ -441,6 +423,21 @@ def cmd_run(args: argparse.Namespace) -> int:
                 break
             continue
         choices = plan.optional_choices if plan is not None else preset
+        try:
+            load = sizing_plan.load if sizing_plan is not None else load_from_arguments(args, job)
+        except LoadError as error:
+            print(f"[punch] {error}", file=sys.stderr, flush=True)
+            results.append(
+                _evidence_result(
+                    job,
+                    ExecutionResult(job.name, (), None, False, str(error)),
+                    switched_from=switched_from,
+                )
+            )
+            overall_rc = overall_rc or 1
+            if not args.keep_going:
+                break
+            continue
         if sizing_plan is not None:
             for line in summary_lines(sizing_plan):
                 print(line, flush=True)
@@ -459,7 +456,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             optional_choices=choices,
             producers_of=catalog.producers_of,
             log_path=LOGS_DIR / f"k6-{job.name}.log",
-            load=sizing_plan.load if sizing_plan is not None else _load_for(job, config_path),
+            load=load,
         )
         produced = {
             dataset.dataset: dataset.record_count
@@ -473,7 +470,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 switched_from=switched_from,
                 data_sources=data_sources(job, overrides, choices),
                 sizing=sizing_evidence(sizing_plan, produced) if sizing_plan is not None else None,
-                config=None if sizing_plan is not None else config_path or job.k6_baseline,
+                load=load,
             )
         )
         if result.passed and switched_from:
@@ -559,20 +556,14 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--no-input", action="store_true", help="Never open the data-source or producer pickers."
     )
-    run_p.add_argument(
-        "--config",
-        metavar="PATH",
-        default=None,
-        help="k6 options JSON passed as `k6 run --config` "
-        "(default: the job's spec.k6.baseline).",
-    )
+    add_load_arguments(run_p)
     run_p.add_argument(
         "--size-for",
         metavar="TARGET",
         default=None,
-        help="Size this producer run for TARGET: rows from TARGET's k6 config "
-        "(--config, else TARGET's spec.k6.baseline) plus its margin; "
-        "implies --produce for the datasets it feeds TARGET.",
+        help="Size this producer run for TARGET: rows from TARGET's load plus its margin; "
+        "implies --produce for the datasets it feeds TARGET. The load flags describe "
+        "TARGET's load; with no flag it is TARGET's default.",
     )
 
     menu_p = sub.add_parser("menu", help="Interactively pick and run a k6 job from a directory.")

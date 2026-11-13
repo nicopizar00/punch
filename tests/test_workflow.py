@@ -319,7 +319,7 @@ class PlanTests(WorkflowCase):
             plan.warnings,
             [
                 "step 2 orders: not sized for step 3 (orders is not a sizable producer: needs "
-                "sizing.iterationSeconds and sizing.maxSeconds); it runs default",
+                "sizing.iterationSeconds, sizing.maxSeconds, and outputs.summary); it runs default",
                 "step 1 cart: not sized for step 2 (orders declares no spec.sizing); "
                 "it runs default",
                 "orders (default) writes 1 row but status (config) reads 5 rows",

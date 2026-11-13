@@ -229,8 +229,8 @@ class SizingEligibilityTests(SizingCase):
             with self.subTest(sizing=str(sizing)):
                 self.write_producer(sizing=sizing)
                 self.assertNotEstimable(
-                    "producer is not a sizable producer: needs sizing.iterationSeconds "
-                    "and sizing.maxSeconds",
+                    "producer is not a sizable producer: needs sizing.iterationSeconds, "
+                    "sizing.maxSeconds, and outputs.summary",
                     iterations(5),
                 )
 
