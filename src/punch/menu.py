@@ -230,15 +230,15 @@ def _choose_base_url(job: K6Job) -> Optional[str]:
 
 
 def _default_config_entry(job: K6Job) -> str:
-    if job.k6_config is None:
+    if job.k6_baseline is None:
         return "Job default (script options)"
-    return f"Job default ({job.k6_config.stem})"
+    return f"Job default ({job.k6_baseline.stem})"
 
 
 def _choose_options(
     job: K6Job, options_dir: Path, title: str = "Load an options preset:"
 ) -> Optional[Path]:
-    """A preset to pass as `k6 run --config`; None keeps the job's spec.k6.config."""
+    """A preset to pass as `k6 run --config`; None keeps the job's spec.k6.baseline."""
     paths = discover_options(options_dir)
     if not paths:
         return None
@@ -268,7 +268,7 @@ def _choose_target_preset(job: K6Job, target: str, catalog, paths: List[Path]) -
             entries.append(path.stem)
             plans.append(plan)
     # The cursor starts on the target's own default config when it is a preset.
-    target_config = catalog.jobs[target].k6_config
+    target_config = catalog.jobs[target].k6_baseline
     cursor = next((index for index, path in enumerate(paths) if path.resolve() == target_config), 0)
     while True:
         cursor = _select(entries, f"Load options for {target}:", cursor_index=cursor)

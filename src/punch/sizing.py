@@ -4,7 +4,7 @@ Standard-library only. Pace, budget, and margin come from each job's
 `spec.sizing`; producer → target links from `spec.data.produces[].targets`.
 The load shape is the k6 options JSON a run passes to `k6 run --config`:
 Punch reads a target's shape from the config it would run with, and runs a
-sized producer with a copy of the producer's own `spec.k6.config` whose
+sized producer with a copy of the producer's own `spec.k6.baseline` whose
 execution becomes `shared-iterations` with the sized VUs and iterations.
 """
 
@@ -142,7 +142,7 @@ def rows_needed(target: K6Job, config: Mapping[str, Any]) -> int:
 def producer_config(producer: K6Job, iterations: int, vus: int) -> dict[str, Any]:
     """The producer's own config with its execution replaced by the sized shape."""
     try:
-        base = read_k6_config(producer.k6_config) if producer.k6_config is not None else {}
+        base = read_k6_config(producer.k6_baseline) if producer.k6_baseline is not None else {}
     except JobError as error:
         raise SizingError(str(error)) from None
     config = {key: value for key, value in base.items() if key not in SHORTCUT_KEYS}

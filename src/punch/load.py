@@ -421,9 +421,9 @@ def config_load(path: Path) -> Load:
 
 
 def baseline_load(job: K6Job) -> Load:
-    if job.k6_config is None:
+    if job.k6_baseline is None:
         raise LoadError("this job has no baseline; set spec.k6.baseline to use --baseline")
-    return Load("baseline", config=config_load(job.k6_config).config)
+    return Load("baseline", config=config_load(job.k6_baseline).config)
 
 
 def parameters_load(parameters: Parameters) -> Load:

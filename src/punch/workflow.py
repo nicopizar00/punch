@@ -40,7 +40,7 @@ from punch.sizing import (
 )
 
 # A step's load: AUTO (sized for its reader when Punch can size the pair), a
-# k6 options JSON path, or None (the job's own spec.k6.config, never sized).
+# k6 options JSON path, or None (the job's own spec.k6.baseline, never sized).
 AUTO = "auto"
 Load = str | Path | None
 
@@ -264,7 +264,7 @@ def _resolve_configs(catalog: JobCatalog, plan: WorkflowPlan) -> None:
                 step.sizing, step.sized_for = sizing, reader.number
                 step.config = dict(sizing.config)
                 continue
-        step.config_path = step.job.k6_config
+        step.config_path = step.job.k6_baseline
         step.config = read_k6_config(step.config_path) if step.config_path is not None else {}
     for step in plan.steps:
         for dataset, readers in step.readers.items():

@@ -56,7 +56,7 @@ def build_compose_run_command(
     data_env: Mapping[str, str] | None = None,
     config: Path | None = None,
 ) -> list[str]:
-    """One `compose run`; `config` (default `spec.k6.config`) becomes `k6 run --config`."""
+    """One `compose run`; `config` (default `spec.k6.baseline`) becomes `k6 run --config`."""
     command = [
         "docker",
         "compose",
@@ -67,7 +67,7 @@ def build_compose_run_command(
     ]
     if container_name is not None:
         command.extend(["--name", container_name])
-    config = config if config is not None else job.k6_config
+    config = config if config is not None else job.k6_baseline
     if config is not None:
         command.extend(["-v", f"{Path(config).resolve()}:{K6_CONFIG_MOUNT}:ro"])
     for name in job.forward_environment:

@@ -120,7 +120,7 @@ class MenuTests(unittest.TestCase):
         sizing: dict | None = None,
         config: str | None = None,
     ) -> Path:
-        environment = f"    config: {config}\n" if config else ""
+        environment = f"    baseline: {config}\n" if config else ""
         if forward:
             environment += "  environment:\n    forward: [" + ", ".join(forward) + "]\n"
         data = ""

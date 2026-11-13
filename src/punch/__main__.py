@@ -366,7 +366,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             catalog = load_catalog(sized_job.source_path.parent)
             # --config names the target's shape here; the producer runs sized.
             target = catalog.jobs.get(size_for)
-            target_config = config_path or (target.k6_config if target is not None else None)
+            target_config = config_path or (target.k6_baseline if target is not None else None)
             sizing_plan = size_producer(
                 sized_job,
                 size_for,
@@ -466,7 +466,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 switched_from=switched_from,
                 data_sources=data_sources(job, overrides, choices),
                 sizing=sizing_evidence(sizing_plan, produced) if sizing_plan is not None else None,
-                config=config or job.k6_config,
+                config=config or job.k6_baseline,
             )
         )
         if result.passed and switched_from:
@@ -556,14 +556,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         metavar="PATH",
         default=None,
-        help="k6 options JSON passed as `k6 run --config` " "(default: the job's spec.k6.config).",
+        help="k6 options JSON passed as `k6 run --config` "
+        "(default: the job's spec.k6.baseline).",
     )
     run_p.add_argument(
         "--size-for",
         metavar="TARGET",
         default=None,
         help="Size this producer run for TARGET: rows from TARGET's k6 config "
-        "(--config, else TARGET's spec.k6.config) plus its margin; "
+        "(--config, else TARGET's spec.k6.baseline) plus its margin; "
         "implies --produce for the datasets it feeds TARGET.",
     )
 

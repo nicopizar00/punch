@@ -71,8 +71,8 @@ class K6Job:
     summary_output: SummaryOutput | None
     description: str = ""
     sizing: Sizing | None = None
-    # `spec.k6.config`: the k6 options JSON passed as `k6 run --config` by default.
-    k6_config: Path | None = None
+    # `spec.k6.baseline`: the k6 options JSON passed as `k6 run --config` by default.
+    k6_baseline: Path | None = None
 
 
 ROOT_KEYS = {"apiVersion", "kind", "metadata", "spec"}
@@ -80,7 +80,7 @@ METADATA_KEYS = {"name", "description"}
 SPEC_KEYS = {"workingDirectory", "compose", "k6", "environment", "outputs", "data", "sizing"}
 SIZING_KEYS = {"iterationSeconds", "maxSeconds", "margin"}
 COMPOSE_KEYS = {"file", "service"}
-K6_KEYS = {"script", "config"}
+K6_KEYS = {"script", "baseline"}
 ENVIRONMENT_KEYS = {"forward", "required"}
 OUTPUT_KEYS = {"summary"}
 DATA_KEYS = {"directory", "mountedAt", "produces", "requires", "optional"}
@@ -337,18 +337,21 @@ def load_job(path: Path) -> K6Job:
         raise JobError("compose file does not exist")
     compose_service = _string(_required(compose, "service", "spec.compose"), "spec.compose.service")
 
-    k6 = _allowed_keys(_required(spec, "k6", "spec"), K6_KEYS, "spec.k6")
+    raw_k6 = _required(spec, "k6", "spec")
+    if isinstance(raw_k6, dict) and "config" in raw_k6:
+        raise JobError("spec.k6.config was renamed to spec.k6.baseline; rename the key")
+    k6 = _allowed_keys(raw_k6, K6_KEYS, "spec.k6")
     k6_script = _string(_required(k6, "script", "spec.k6"), "spec.k6.script")
     if not k6_script.startswith("/"):
         raise JobError("spec.k6.script must be an absolute container path")
-    k6_config = None
-    if "config" in k6:
-        k6_config = _resolve_beneath(
-            working_directory, _string(k6["config"], "spec.k6.config"), "spec.k6.config"
+    k6_baseline = None
+    if "baseline" in k6:
+        k6_baseline = _resolve_beneath(
+            working_directory, _string(k6["baseline"], "spec.k6.baseline"), "spec.k6.baseline"
         )
-        if not k6_config.is_file():
-            raise JobError("spec.k6.config does not exist")
-        read_k6_config(k6_config)
+        if not k6_baseline.is_file():
+            raise JobError("spec.k6.baseline does not exist")
+        read_k6_config(k6_baseline)
 
     environment = _allowed_keys(spec.get("environment", {}), ENVIRONMENT_KEYS, "environment")
     forward_environment = _environment_names(environment.get("forward", []), "environment.forward")
@@ -386,5 +389,5 @@ def load_job(path: Path) -> K6Job:
         summary_output=summary_output,
         description=description,
         sizing=sizing,
-        k6_config=k6_config,
+        k6_baseline=k6_baseline,
     )

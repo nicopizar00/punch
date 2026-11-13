@@ -67,7 +67,7 @@ def job_yaml(
         f"    script: /scripts/{name}.js",
     ]
     if config is not None:
-        lines.append(f"    config: {config}")
+        lines.append(f"    baseline: {config}")
     if forward:
         lines += ["  environment:", f"    forward: [{', '.join(forward)}]"]
     if summary is not None:

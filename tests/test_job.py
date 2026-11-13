@@ -174,10 +174,10 @@ class LoadJobTests(unittest.TestCase):
             ("/scripts/csv-fixture.js", "scripts/csv-fixture.js"),
         )
 
-    def test_k6_config_defaults_to_none(self) -> None:
-        self.assertIsNone(load_job(self.job_path).k6_config)
+    def test_k6_baseline_defaults_to_none(self) -> None:
+        self.assertIsNone(load_job(self.job_path).k6_baseline)
 
-    def test_reads_k6_config_beneath_working_directory(self) -> None:
+    def test_reads_k6_baseline_beneath_working_directory(self) -> None:
         (self.root / "options").mkdir()
         (self.root / "options" / "5-iterations.json").write_text(
             '{"iterations": 5}', encoding="utf-8"
@@ -186,22 +186,31 @@ class LoadJobTests(unittest.TestCase):
             self.job_path,
             (
                 "    script: /scripts/csv-fixture.js",
-                "    script: /scripts/csv-fixture.js\n    config: options/5-iterations.json",
+                "    script: /scripts/csv-fixture.js\n    baseline: options/5-iterations.json",
             ),
         )
         self.assertEqual(
-            load_job(self.job_path).k6_config, self.root / "options" / "5-iterations.json"
+            load_job(self.job_path).k6_baseline, self.root / "options" / "5-iterations.json"
         )
 
-    def test_rejects_invalid_k6_config(self) -> None:
+    def test_config_key_names_its_replacement(self) -> None:
+        self.assertJobError(
+            r"spec\.k6\.config .*spec\.k6\.baseline",
+            (
+                "    script: /scripts/csv-fixture.js",
+                "    script: /scripts/csv-fixture.js\n    config: options/base.json",
+            ),
+        )
+
+    def test_rejects_invalid_k6_baseline(self) -> None:
         (self.root / "list.json").write_text("[1]", encoding="utf-8")
         (self.root / "broken.json").write_text("{", encoding="utf-8")
         cases = {
-            "spec.k6.config escapes spec.workingDirectory": "../outside.json",
-            "spec.k6.config does not exist": "missing.json",
+            "spec.k6.baseline escapes spec.workingDirectory": "../outside.json",
+            "spec.k6.baseline does not exist": "missing.json",
             "k6 config .*list.json must be a JSON object": "list.json",
             "could not read k6 config .*broken.json": "broken.json",
-            "spec.k6.config must be a non-empty string": '""',
+            "spec.k6.baseline must be a non-empty string": '""',
         }
         for message, value in cases.items():
             with self.subTest(value=value):
@@ -209,7 +218,7 @@ class LoadJobTests(unittest.TestCase):
                     message,
                     (
                         "    script: /scripts/csv-fixture.js",
-                        f"    script: /scripts/csv-fixture.js\n    config: {value}",
+                        f"    script: /scripts/csv-fixture.js\n    baseline: {value}",
                     ),
                 )
 

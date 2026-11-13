@@ -574,7 +574,7 @@ class CliTests(unittest.TestCase):
             self.write_config("consumer-default", target_config)
             consumer = consumer.replace(
                 "    script: /scripts/data-consumer.js\n",
-                "    script: /scripts/data-consumer.js\n    config: consumer-default.json\n",
+                "    script: /scripts/data-consumer.js\n    baseline: consumer-default.json\n",
             )
         self.consumer_path.write_text(consumer + target_sizing, encoding="utf-8")
 
@@ -615,7 +615,7 @@ class CliTests(unittest.TestCase):
 
     def test_job_config_is_the_default(self) -> None:
         config = self.write_config("default", self.iterations(5))
-        self.job_path.write_text(PLAIN_JOB + "    config: flows/default.json\n", encoding="utf-8")
+        self.job_path.write_text(PLAIN_JOB + "    baseline: flows/default.json\n", encoding="utf-8")
         self.assertEqual(main(["run", str(self.job_path)]), 0)
         [call] = self.fake_docker_calls()
         self.assertIn(f"{config.resolve()}:/punch/k6-config.json:ro", call)

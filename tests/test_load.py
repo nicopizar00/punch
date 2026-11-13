@@ -269,7 +269,7 @@ class LoadArgumentTests(unittest.TestCase):
         (self.options_dir / "ramp.json").write_text('{"duration": "2m"}', encoding="utf-8")
         with_baseline = root / "with.yaml"
         with_baseline.write_text(
-            JOB_YAML.format(name="with", extra="    config: baseline.json\n"), encoding="utf-8"
+            JOB_YAML.format(name="with", extra="    baseline: baseline.json\n"), encoding="utf-8"
         )
         without = root / "without.yaml"
         without.write_text(JOB_YAML.format(name="without", extra=""), encoding="utf-8")

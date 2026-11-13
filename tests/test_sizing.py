@@ -71,7 +71,7 @@ def job_yaml(
         f"    script: /scripts/{name}.js",
     ]
     if config is not None:
-        lines.append(f"    config: {config}")
+        lines.append(f"    baseline: {config}")
     lines += ["  data:", "    directory: data", "    mountedAt: /scripts/data"]
     if produces:
         lines.append("    produces:")
