@@ -154,9 +154,16 @@ def _stages(text: str, flag: str) -> tuple[Stage, ...]:
     return tuple(stages)
 
 
+def _known(key: str) -> Value:
+    if key not in _BY_KEY:
+        flags = ", ".join(value.flag for value in VALUES)
+        raise LoadError(f"unknown load parameter {key!r}; the flags are {flags}")
+    return _BY_KEY[key]
+
+
 def parse_value(key: str, text: str) -> int | str | tuple[Stage, ...]:
     """Check and convert the text of one parameter."""
-    value = _BY_KEY[key]
+    value = _known(key)
     if value.kind == "count":
         return _count(text, value.minimum, value.flag)
     if value.kind == "duration":
@@ -174,6 +181,10 @@ def parse_parameters(executor: str, raw: Mapping[str, str]) -> Parameters:
         raise LoadError(f"unknown executor {executor!r}; choose one of {', '.join(EXECUTORS)}")
     accepted = EXECUTOR_KEYS[executor]
     for key in raw:
+        if key not in _BY_KEY:
+            raise LoadError(
+                f"unknown load parameter {key!r} for {executor}; it accepts {_accepted(executor)}"
+            )
         if key not in accepted:
             raise LoadError(
                 f"{_BY_KEY[key].flag} does not apply to {executor}; it accepts {_accepted(executor)}"
@@ -236,6 +247,137 @@ def scenario(parameters: Parameters, *, browser: bool = False) -> dict[str, Any]
     if browser:
         built["options"] = {"browser": dict(_BROWSER_OPTIONS["browser"])}
     return built
+
+
+def _whole(source: Mapping[str, Any], key: str, default: int | None = None) -> int:
+    value = source.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise LoadError(f"{key} must be a whole number")
+    return value
+
+
+def _stages_peak(stages: Any, start: int) -> int:
+    if not isinstance(stages, list) or not stages:
+        raise LoadError("stages must be a non-empty list")
+    if not all(isinstance(stage, dict) for stage in stages):
+        raise LoadError("each stage must be an object")
+    return max([start, *(_whole(stage, "target") for stage in stages)])
+
+
+def _scenario_peak(name: str, config: Any) -> int:
+    if not isinstance(config, dict):
+        raise LoadError(f"scenario {name} must be an object")
+    executor = config.get("executor")
+    if executor in ("shared-iterations", "per-vu-iterations", "constant-vus"):
+        return _whole(config, "vus", 1)
+    if executor == "ramping-vus":
+        return _stages_peak(config.get("stages"), _whole(config, "startVUs", 1))
+    if executor in ("constant-arrival-rate", "ramping-arrival-rate"):
+        return _whole(config, "maxVUs" if "maxVUs" in config else "preAllocatedVUs")
+    raise LoadError(f"scenario {name} uses executor {executor!r}")
+
+
+def peak_vus(config: Mapping[str, Any]) -> int:
+    """The most VUs `config` can run at once; scenarios count as if concurrent."""
+    scenarios = config.get("scenarios")
+    if scenarios is not None:
+        if not isinstance(scenarios, dict) or not scenarios:
+            raise LoadError("scenarios must be a non-empty object")
+        return sum(_scenario_peak(name, entry) for name, entry in scenarios.items())
+    if "stages" in config:
+        return _stages_peak(config["stages"], _whole(config, "vus", 1))
+    return _whole(config, "vus", 1)
+
+
+def _json_text(key: str, value: Any) -> str:
+    """The text form of a JSON value, so Task 2's parsers validate it."""
+    kind = _known(key).kind
+    if kind == "count" and isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if kind == "duration" and isinstance(value, str):
+        return value
+    if kind == "stages" and isinstance(value, list):
+        parts = []
+        for stage in value:
+            if not isinstance(stage, dict) or not isinstance(stage.get("target"), int):
+                raise LoadError(f"each stage must be {{duration, target}}, got {stage!r}")
+            if isinstance(stage["target"], bool) or not isinstance(stage.get("duration"), str):
+                raise LoadError(f"each stage must be {{duration, target}}, got {stage!r}")
+            parts.append(f"{stage['duration']}:{stage['target']}")
+        return ",".join(parts)
+    raise LoadError(f"{key} has an unusable value {value!r}")
+
+
+def _from_keys(executor: str, source: Mapping[str, Any], renames: Mapping[str, str]) -> Parameters:
+    raw = {}
+    for key, value in source.items():
+        target = renames.get(key, key)
+        if target in EXECUTOR_KEYS[executor]:
+            raw[target] = _json_text(target, value)
+    return parse_parameters(executor, raw)
+
+
+def parameters_from_config(config: Mapping[str, Any]) -> Parameters:
+    """The load a k6 options object describes: one scenario, or k6's shortcut keys."""
+    scenarios = config.get("scenarios")
+    if scenarios is not None:
+        if not isinstance(scenarios, dict) or len(scenarios) != 1:
+            count = len(scenarios) if isinstance(scenarios, dict) else 0
+            raise LoadError(f"a load takes exactly one scenario, got {count} scenarios")
+        (entry,) = scenarios.values()
+        if not isinstance(entry, dict):
+            raise LoadError("the scenario must be an object")
+        executor = entry.get("executor")
+        if executor not in EXECUTORS:
+            raise LoadError(f"unknown executor {executor!r}; choose one of {', '.join(EXECUTORS)}")
+        return _from_keys(executor, entry, {})
+    if "stages" in config:
+        return _from_keys("ramping-vus", config, {"vus": "startVUs"})
+    if "iterations" in config:
+        return _from_keys("shared-iterations", config, {"duration": "maxDuration"})
+    if "duration" in config:
+        return _from_keys("constant-vus", config, {})
+    return DEFAULT
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def _stage_text(stages: tuple[Stage, ...]) -> str:
+    return ", ".join(f"{duration}:{target}" for duration, target in stages)
+
+
+def describe(parameters: Parameters) -> str:
+    """A one-line summary of the load, with k6's defaults filled in."""
+    values = {**K6_DEFAULTS, **parameters.values}
+    executor = parameters.executor
+    if executor == "shared-iterations":
+        what = (
+            f"{_plural(values['iterations'], 'iteration')} shared by "
+            f"{_plural(values['vus'], 'VU')} (max {values['maxDuration']})"
+        )
+    elif executor == "per-vu-iterations":
+        what = (
+            f"{_plural(values['iterations'], 'iteration')} on each of "
+            f"{_plural(values['vus'], 'VU')} (max {values['maxDuration']})"
+        )
+    elif executor == "constant-vus":
+        what = f"{_plural(values['vus'], 'VU')} for {values['duration']}"
+    elif executor == "ramping-vus":
+        what = f"from {_plural(values['startVUs'], 'VU')} through {_stage_text(values['stages'])}"
+    else:
+        maximum = values.get("maxVUs", values["preAllocatedVUs"])
+        sizing = f"(pre {values['preAllocatedVUs']}, max {_plural(maximum, 'VU')})"
+        if executor == "constant-arrival-rate":
+            what = f"{values['rate']} iterations/{values['timeUnit']} for {values['duration']}"
+        else:
+            what = (
+                f"from {values['startRate']} iterations/{values['timeUnit']} "
+                f"through {_stage_text(values['stages'])}"
+            )
+        what = f"{what} {sizing}"
+    return f"{executor}: {what}"
 
 
 QUICK = Parameters("shared-iterations", {"vus": 1, "iterations": 5, "maxDuration": "5m"})
