@@ -80,6 +80,30 @@
       }
     },
     {
+      "name": "shared-iterations, required only",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "shared-iterations"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "shared-iterations"
+      }
+    },
+    {
+      "name": "per-vu-iterations, required only",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "per-vu-iterations"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "per-vu-iterations"
+      }
+    },
+    {
       "name": "constant-vus, required only",
       "env": {
         "PUNCH_LOAD": "parameters",
