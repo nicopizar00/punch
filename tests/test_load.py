@@ -1,25 +1,43 @@
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from punch.job import load_job
 from punch.load import (
     DEFAULT,
+    DEFAULT_LOAD,
     QUICK,
+    QUICK_LOAD,
     VALUES,
+    Load,
     LoadError,
     Parameters,
+    add_load_arguments,
+    baseline_load,
+    config_load,
     describe,
+    discover_presets,
     environment_variables,
+    load_environment,
+    load_evidence,
+    load_flags,
+    load_from_arguments,
+    load_parameters,
+    load_summary,
+    named_load,
     parameters_from_config,
     parameters_from_environment,
     parse_parameters,
     parse_value,
     peak_vus,
+    resolve_config,
     scenario,
 )
 
@@ -220,3 +238,158 @@ class UnknownKeyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+JOB_YAML = """\
+apiVersion: punch/v1
+kind: K6Job
+metadata:
+  name: {name}
+spec:
+  workingDirectory: .
+  compose:
+    file: docker-compose.yml
+    service: k6
+  k6:
+    script: /scripts/x.js
+{extra}"""
+
+
+class LoadArgumentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary_directory = TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        root = Path(self.temporary_directory.name).resolve()
+        self.root = root
+        (root / "docker-compose.yml").touch()
+        (root / "baseline.json").write_text('{"iterations": 3}', encoding="utf-8")
+        self.options_dir = root / "options"
+        (self.options_dir / "custom").mkdir(parents=True)
+        (self.options_dir / "custom" / "x.json").write_text('{"duration": "1m"}', encoding="utf-8")
+        (self.options_dir / "ramp.json").write_text('{"duration": "2m"}', encoding="utf-8")
+        with_baseline = root / "with.yaml"
+        with_baseline.write_text(
+            JOB_YAML.format(name="with", extra="    config: baseline.json\n"), encoding="utf-8"
+        )
+        without = root / "without.yaml"
+        without.write_text(JOB_YAML.format(name="without", extra=""), encoding="utf-8")
+        self.job = load_job(with_baseline)
+        self.job_without_baseline = load_job(without)
+
+    def parse(self, *argv: str) -> argparse.Namespace:
+        parser = argparse.ArgumentParser()
+        add_load_arguments(parser)
+        return parser.parse_args(list(argv))
+
+    def test_no_flag_is_the_default_load(self) -> None:
+        self.assertEqual(load_from_arguments(self.parse(), self.job), DEFAULT_LOAD)
+
+    def test_config_names_a_named_load(self) -> None:
+        self.assertEqual(load_from_arguments(self.parse("--config", "quick"), self.job), QUICK_LOAD)
+        self.assertEqual(
+            load_from_arguments(self.parse("--config", "default"), self.job), DEFAULT_LOAD
+        )
+        self.assertEqual(
+            load_from_arguments(self.parse("--config", "baseline"), self.job).name, "baseline"
+        )
+
+    def test_config_resolves_a_custom_path_beneath_the_options_dir(self) -> None:
+        load = load_from_arguments(
+            self.parse("--config", "custom/x.json"), self.job, self.options_dir
+        )
+        self.assertEqual(load.config, (self.options_dir / "custom/x.json").resolve())
+
+    def test_value_flag_needs_executor(self) -> None:
+        with self.assertRaisesRegex(LoadError, "--executor"):
+            load_from_arguments(self.parse("--vus", "5"), self.job)
+
+    def test_named_loads_and_executor_are_exclusive(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.parse("--quick", "--baseline")
+        with self.assertRaises(SystemExit):
+            self.parse("--quick", "--executor", "constant-vus")
+
+    def test_baseline_without_spec_names_the_key(self) -> None:
+        with self.assertRaisesRegex(LoadError, "spec.k6.baseline"):
+            baseline_load(self.job_without_baseline)
+
+    def test_reserved_preset_names_are_refused(self) -> None:
+        (self.options_dir / "quick.json").write_text("{}")
+        with self.assertRaisesRegex(LoadError, "quick.json"):
+            discover_presets(self.options_dir)
+
+    def test_discover_presets_lists_top_level_then_custom(self) -> None:
+        self.assertEqual(
+            discover_presets(self.options_dir),
+            [self.options_dir / "ramp.json", self.options_dir / "custom" / "x.json"],
+        )
+        self.assertEqual(discover_presets(self.root / "missing"), [])
+
+    def test_resolve_config_tries_path_then_options_dir_then_json_suffix(self) -> None:
+        self.assertEqual(
+            resolve_config(str(self.root / "baseline.json"), self.options_dir),
+            self.root / "baseline.json",
+        )
+        self.assertEqual(resolve_config("ramp", self.options_dir), self.options_dir / "ramp.json")
+        self.assertEqual(
+            resolve_config("ramp.json", self.options_dir), self.options_dir / "ramp.json"
+        )
+        with self.assertRaisesRegex(LoadError, "nope"):
+            resolve_config("nope", self.options_dir)
+        with self.assertRaisesRegex(LoadError, "nope"):
+            resolve_config("nope", None)
+
+    def test_resolve_config_refuses_escaping_the_options_dir(self) -> None:
+        with self.assertRaises(LoadError):
+            resolve_config("../baseline.json", self.options_dir)
+
+    def test_config_load_wraps_job_errors(self) -> None:
+        with self.assertRaises(LoadError):
+            config_load(self.root / "missing.json")
+
+    def test_flags_reproduce_a_parameters_load(self) -> None:
+        load = load_from_arguments(
+            self.parse("--executor", "constant-vus", "--vus", "5", "--duration", "2m"), self.job
+        )
+        self.assertEqual(
+            load_flags(load), ["--executor", "constant-vus", "--vus", "5", "--duration", "2m"]
+        )
+        self.assertEqual(load_environment(load)["PUNCH_LOAD"], "parameters")
+        self.assertEqual(load_environment(QUICK_LOAD)["PUNCH_LOAD_ITERATIONS"], "5")
+        self.assertEqual(load_environment(DEFAULT_LOAD), {})
+
+    def test_flags_summary_and_evidence_for_each_source(self) -> None:
+        baseline = named_load("baseline", self.job)
+        self.assertEqual(load_flags(DEFAULT_LOAD), [])
+        self.assertEqual(load_flags(QUICK_LOAD), ["--quick"])
+        self.assertEqual(load_flags(baseline), ["--baseline"])
+        custom = config_load(self.options_dir / "ramp.json")
+        self.assertEqual(load_flags(custom), ["--config", str(custom.config)])
+        self.assertEqual(load_environment(custom), {"PUNCH_LOAD": "config"})
+        self.assertEqual(baseline.source, "config")
+        self.assertEqual(QUICK_LOAD.source, "parameters")
+        self.assertEqual(DEFAULT_LOAD.source, "default")
+        self.assertEqual(load_summary(QUICK_LOAD), f"quick: {describe(QUICK)}")
+        self.assertEqual(
+            load_summary(baseline), f"baseline baseline.json: {describe(load_parameters(baseline))}"
+        )
+        self.assertEqual(
+            load_evidence(QUICK_LOAD),
+            {"name": "quick", "source": "parameters", "summary": load_summary(QUICK_LOAD)},
+        )
+
+    def test_multi_scenario_summary_omits_the_description(self) -> None:
+        path = self.root / "multi.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "scenarios": {
+                        "a": {"executor": "constant-vus", "duration": "1m"},
+                        "b": {"executor": "constant-vus", "duration": "1m"},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(load_summary(config_load(path)), "config multi.json")
+        self.assertIsInstance(Load("default", DEFAULT), Load)

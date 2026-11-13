@@ -9,10 +9,14 @@ scenario for every case in `src/tests/support/load-cases.json`.
 
 from __future__ import annotations
 
+import argparse
 import re
 from dataclasses import dataclass
 from fractions import Fraction
+from pathlib import Path
 from typing import Any, Mapping, Union
+
+from punch.job import JobError, K6Job, read_k6_config
 
 EXECUTORS = (
     "shared-iterations",
@@ -382,3 +386,174 @@ def describe(parameters: Parameters) -> str:
 
 QUICK = Parameters("shared-iterations", {"vus": 1, "iterations": 5, "maxDuration": "5m"})
 DEFAULT = Parameters("per-vu-iterations", {"vus": 1, "iterations": 1, "maxDuration": "10m"})
+
+
+NAMED_LOADS = ("default", "quick", "baseline")
+
+
+@dataclass(frozen=True)
+class Load:
+    """A chosen load: a named shape, explicit parameters, or a k6 options JSON."""
+
+    name: str  # one of NAMED_LOADS, "parameters", or "config"
+    parameters: Parameters | None = None
+    config: Path | None = None
+
+    @property
+    def source(self) -> str:
+        if self.name == "default":
+            return "default"
+        if self.name in ("quick", "parameters"):
+            return "parameters"
+        return "config"
+
+
+DEFAULT_LOAD = Load("default", DEFAULT)
+QUICK_LOAD = Load("quick", QUICK)
+
+
+def config_load(path: Path) -> Load:
+    try:
+        read_k6_config(path)
+    except JobError as error:
+        raise LoadError(str(error)) from error
+    return Load("config", config=Path(path).resolve())
+
+
+def baseline_load(job: K6Job) -> Load:
+    if job.k6_config is None:
+        raise LoadError("this job has no baseline; set spec.k6.baseline to use --baseline")
+    return Load("baseline", config=config_load(job.k6_config).config)
+
+
+def parameters_load(parameters: Parameters) -> Load:
+    return Load("parameters", parameters)
+
+
+def named_load(name: str, job: K6Job) -> Load:
+    if name == "default":
+        return DEFAULT_LOAD
+    if name == "quick":
+        return QUICK_LOAD
+    if name == "baseline":
+        return baseline_load(job)
+    raise LoadError(f"unknown load {name!r}; choose one of {', '.join(NAMED_LOADS)}")
+
+
+def load_parameters(load: Load) -> Parameters:
+    if load.parameters is not None:
+        return load.parameters
+    assert load.config is not None
+    try:
+        return parameters_from_config(read_k6_config(load.config))
+    except JobError as error:
+        raise LoadError(str(error)) from error
+
+
+def load_environment(load: Load) -> dict[str, str]:
+    if load.source == "default":
+        return {}
+    if load.source == "parameters":
+        return environment_variables(load_parameters(load))
+    return {"PUNCH_LOAD": "config"}
+
+
+def load_summary(load: Load) -> str:
+    label = load.name if load.config is None else f"{load.name} {load.config.name}"
+    try:
+        return f"{label}: {describe(load_parameters(load))}"
+    except LoadError:
+        if load.config is None:
+            raise
+        return label
+
+
+def load_flags(load: Load) -> list[str]:
+    if load.name == "default":
+        return []
+    if load.name == "quick":
+        return ["--quick"]
+    if load.name == "baseline":
+        return ["--baseline"]
+    if load.name == "config":
+        return ["--config", str(load.config)]
+    parameters = load_parameters(load)
+    flags = ["--executor", parameters.executor]
+    for value in VALUES:
+        if value.key in parameters.values:
+            flags += [value.flag, _text(parameters.values[value.key])]
+    return flags
+
+
+def load_evidence(load: Load) -> dict[str, Any]:
+    return {"name": load.name, "source": load.source, "summary": load_summary(load)}
+
+
+def check_reserved(options_dir: Path) -> None:
+    for name in NAMED_LOADS:
+        if (options_dir / f"{name}.json").exists():
+            raise LoadError(
+                f"{options_dir / f'{name}.json'} uses the reserved load name {name}.json; "
+                "rename the file"
+            )
+
+
+def discover_presets(options_dir: Path) -> list[Path]:
+    if not options_dir.is_dir():
+        return []
+    check_reserved(options_dir)
+    return sorted(options_dir.glob("*.json")) + sorted((options_dir / "custom").glob("*.json"))
+
+
+def resolve_config(value: str, options_dir: Path | None) -> Path:
+    candidates = [f"the file {value}"]
+    if Path(value).is_file():
+        return Path(value)
+    if options_dir is not None:
+        beneath = options_dir / value
+        candidates.append(f"{beneath}")
+        if beneath.is_file() and beneath.resolve().is_relative_to(options_dir.resolve()):
+            return beneath
+        suffixed = options_dir / f"{value}.json"
+        candidates.append(f"{suffixed}")
+        if suffixed.is_file() and suffixed.resolve().is_relative_to(options_dir.resolve()):
+            return suffixed
+    raise LoadError(f"no load config {value!r}; looked for {', '.join(candidates)}")
+
+
+def add_load_arguments(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--quick", action="store_true", help="the quick load")
+    group.add_argument("--baseline", action="store_true", help="the job's baseline load")
+    group.add_argument("--config", metavar="VALUE", help="a named load, preset, or k6 options JSON")
+    group.add_argument("--executor", metavar="NAME", choices=EXECUTORS, help="a parameters load")
+    for value in VALUES:
+        parser.add_argument(value.flag, default=None, help=f"{value.key} for --executor")
+
+
+def _dest(flag: str) -> str:
+    return flag[2:].replace("-", "_")
+
+
+def load_from_arguments(
+    args: argparse.Namespace, job: K6Job, options_dir: Path | None = None
+) -> Load:
+    given = {
+        value.key: getattr(args, _dest(value.flag))
+        for value in VALUES
+        if getattr(args, _dest(value.flag), None) is not None
+    }
+    if args.executor is None and given:
+        flags = ", ".join(_BY_KEY[key].flag for key in given)
+        raise LoadError(f"{flags} requires --executor")
+    if args.quick:
+        return QUICK_LOAD
+    if args.baseline:
+        return baseline_load(job)
+    if args.config is not None:
+        if args.config in NAMED_LOADS:
+            return named_load(args.config, job)
+        return config_load(resolve_config(args.config, options_dir))
+    if args.executor is not None:
+        return parameters_load(parse_parameters(args.executor, given))
+    return DEFAULT_LOAD
