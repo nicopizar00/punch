@@ -1,3 +1,5 @@
+import { appliedLoad, type PunchLoad } from './load';
+
 export interface SummaryJson {
   testSuite: string;
   testType: string;
@@ -8,6 +10,7 @@ export interface SummaryJson {
   p90Ms: number;
   checkPassRate: number;
   passed: boolean;
+  punchLoad: PunchLoad | null;
 }
 
 export interface ReportMeta {
@@ -76,6 +79,7 @@ export function buildSummaryJson(data: any, meta: ReportMeta): SummaryJson {
     p90Ms: p90,
     checkPassRate: checkRate,
     passed,
+    punchLoad: appliedLoad(),
   };
 }
 
