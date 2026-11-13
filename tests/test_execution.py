@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import signal
@@ -21,6 +22,13 @@ from punch.execution import (
     execute_job,
 )
 from punch.job import load_job
+from punch.load import (
+    APPLIED_MISMATCH,
+    QUICK,
+    QUICK_LOAD,
+    config_load,
+    scenario,
+)
 
 FAKE_DOCKER = """#!/usr/bin/env python3
 import os
@@ -936,6 +944,98 @@ time.sleep(30)
         self.assertIsNone(result.child_exit_code)
         self.assertIn("could not start Docker Compose", result.failure)
         self.assert_previous_carts_kept()
+
+
+_NO_SUMMARY = object()
+RECORD = {"source": "parameters", **scenario(QUICK)}
+
+
+class LoadTests(unittest.TestCase):
+    """The load reaches compose, and a parameters run proves the script applied it."""
+
+    def setUp(self) -> None:
+        ExecutionTests.setUp(self)
+        self.config_path = self.root / "load.json"
+        self.config_path.write_text('{"vus": 2, "iterations": 4}', encoding="utf-8")
+        text = (self.root / "no-data.yaml").read_text(encoding="utf-8")
+        (self.root / "with-summary.yaml").write_text(
+            text + "  outputs:\n    summary:\n      path: summary.json\n", encoding="utf-8"
+        )
+        self.summary_job = load_job(self.root / "with-summary.yaml")
+        self.summary_path = self.root / "summary.json"
+
+    tearDown = ExecutionTests.tearDown
+
+    def run_quick(self, record, *, preexisting=None, exit_code: int = 0):
+        if preexisting is not None:
+            self.summary_path.write_text(json.dumps(preexisting), encoding="utf-8")
+
+        def popen(*args, **kwargs):
+            if record is not _NO_SUMMARY:
+                self.summary_path.write_text(json.dumps({"punchLoad": record}), encoding="utf-8")
+            return FakeProcess(io.StringIO(), io.StringIO(), exit_code)
+
+        with patch("punch.execution.subprocess.Popen", side_effect=popen):
+            return execute_job(
+                self.summary_job,
+                environment=self.env,
+                load=QUICK_LOAD,
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+    def test_default_load_passes_no_config_and_no_load_variables(self) -> None:
+        command = build_compose_run_command(self.job, {})
+        self.assertNotIn("--config", command)
+        self.assertFalse(any(part.startswith("PUNCH_LOAD") for part in command))
+
+    def test_parameters_load_passes_its_variables(self) -> None:
+        command = build_compose_run_command(self.job, {}, load=QUICK_LOAD)
+        self.assertIn("PUNCH_LOAD=parameters", command)
+        self.assertIn("PUNCH_LOAD_ITERATIONS=5", command)
+
+    def test_config_load_mounts_the_file_and_marks_it(self) -> None:
+        command = build_compose_run_command(self.job, {}, load=config_load(self.config_path))
+        self.assertIn("--config", command)
+        self.assertIn("PUNCH_LOAD=config", command)
+        self.assertIn(f"{self.config_path}:/punch/k6-config.json:ro", command)
+
+    def test_host_punch_load_variables_never_reach_compose(self) -> None:
+        command = build_compose_run_command(
+            self.job, {"PUNCH_LOAD": "parameters", "PUNCH_LOAD_VUS": "9"}
+        )
+        self.assertFalse(any("PUNCH_LOAD" in part for part in command))
+
+    def test_parameters_without_summary_output_fail_before_docker(self) -> None:
+        with patch("punch.execution.subprocess.Popen") as popen:
+            result = execute_job(self.no_csv_job, environment=self.env, load=QUICK_LOAD)
+        popen.assert_not_called()
+        self.assertFalse(result.passed)
+        self.assertIn("outputs.summary", result.failure)
+
+    def test_a_matching_record_passes(self) -> None:
+        result = self.run_quick(RECORD)
+        self.assertTrue(result.passed, result.failure)
+
+    def test_a_record_with_extra_options_passes(self) -> None:
+        result = self.run_quick({**RECORD, "options": {"browser": {}}})
+        self.assertTrue(result.passed, result.failure)
+
+    def test_a_missing_record_fails_with_the_mismatch(self) -> None:
+        result = self.run_quick(None)
+        self.assertFalse(result.passed)
+        self.assertIn(APPLIED_MISMATCH, result.failure)
+
+    def test_a_stale_summary_cannot_pass(self) -> None:
+        result = self.run_quick(_NO_SUMMARY, preexisting={"punchLoad": RECORD})
+        self.assertFalse(result.passed)
+        self.assertIn(APPLIED_MISMATCH, result.failure)
+
+    def test_threshold_failure_reports_the_k6_exit_code(self) -> None:
+        result = self.run_quick(_NO_SUMMARY, exit_code=99)
+        self.assertFalse(result.passed)
+        self.assertIn("99", result.failure)
+        self.assertNotIn(APPLIED_MISMATCH, result.failure)
 
 
 if __name__ == "__main__":

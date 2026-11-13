@@ -32,6 +32,7 @@ from punch.execution import (
     used_data_paths,
 )
 from punch.job import JobError, K6Job, load_job, read_k6_config
+from punch.load import DEFAULT_LOAD, config_load
 from punch.sizing import (
     SizingError,
     SizingPlan,
@@ -414,8 +415,14 @@ def _run_job_menu(jobs_dir: Path, options_dir: Optional[Path], state_dir: Path) 
     if sized is not None:
         config = write_producer_config(sized, state_dir)
 
+    if config is not None:
+        load = config_load(config)
+    elif job.k6_baseline is not None:
+        load = config_load(job.k6_baseline)
+    else:
+        load = DEFAULT_LOAD
     command = build_compose_run_command(
-        job, environment, data_env=data_environment(job, {}, choices), config=config
+        job, environment, data_env=data_environment(job, {}, choices), load=load
     )
     docker_run_confirmed = confirm_docker_run(
         command, assume_yes=False, stdin=sys.stdin, stdout=sys.stdout
@@ -429,7 +436,7 @@ def _run_job_menu(jobs_dir: Path, options_dir: Optional[Path], state_dir: Path) 
         optional_choices=choices,
         producers_of=catalog.producers_of,
         docker_run_confirmed=docker_run_confirmed,
-        config=config,
+        load=load,
     )
     rc = _report(job, result)
     if result.child_exit_code is not None:

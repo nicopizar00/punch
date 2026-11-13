@@ -30,6 +30,7 @@ from punch.execution import (
     print_metrics,
 )
 from punch.job import JobError, K6Job, read_k6_config
+from punch.load import DEFAULT_LOAD, config_load
 from punch.sizing import (
     SizingError,
     SizingPlan,
@@ -343,7 +344,9 @@ def run_workflow(
                 optional_choices=_optional_choices(step),
                 producers_of=catalog.producers_of,
                 docker_run_confirmed=True,
-                config=step.config_path,
+                load=(
+                    config_load(step.config_path) if step.config_path is not None else DEFAULT_LOAD
+                ),
             )
         except KeyboardInterrupt:
             record["status"] = "interrupted"

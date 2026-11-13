@@ -27,6 +27,8 @@ from punch.data_plan import (
     plan_data,
     switch_hint,
 )
+from punch.job import K6Job
+from punch.load import DEFAULT_LOAD, Load, config_load
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPORTS_DIR = REPO_ROOT / "reports"
@@ -41,6 +43,15 @@ BUNDLED_JOBS = {
     "journey": BUNDLED_JOB_DIR / "journey.yaml",
     "bff-checkout-journey": BUNDLED_JOB_DIR / "bff-checkout-journey.yaml",
 }
+
+
+def _load_for(job: K6Job, config: Path | None) -> Load:
+    """The config path, else the job's baseline, else the default load."""
+    if config is not None:
+        return config_load(config)
+    if job.k6_baseline is not None:
+        return config_load(job.k6_baseline)
+    return DEFAULT_LOAD
 
 
 def _ensure_dirs() -> None:
@@ -452,7 +463,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             optional_choices=choices,
             producers_of=catalog.producers_of,
             log_path=LOGS_DIR / f"k6-{job.name}.log",
-            config=config,
+            load=_load_for(job, config),
         )
         produced = {
             dataset.dataset: dataset.record_count

@@ -402,9 +402,9 @@ class RunTests(WorkflowCase):
         self.assertEqual(orders["produce"], ("orders",))
         self.assertEqual(status["data_overrides"], {"orders": data / "orders.csv"})
         self.assertEqual(status["produce"], ())
-        self.assertEqual(cart["config"], self.state_dir / "k6-config-cart.json")
-        self.assertEqual(orders["config"], self.state_dir / "k6-config-orders.json")
-        self.assertEqual(status["config"], self.iterations_5)
+        self.assertEqual(cart["load"].config, self.state_dir / "k6-config-cart.json")
+        self.assertEqual(orders["load"].config, self.state_dir / "k6-config-orders.json")
+        self.assertEqual(status["load"].config, self.iterations_5)
         self.assertTrue(all(kwargs["docker_run_confirmed"] for _, kwargs in self.calls))
         self.assertEqual(
             json.loads((self.state_dir / "k6-config-cart.json").read_text(encoding="utf-8")),

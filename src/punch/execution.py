@@ -17,6 +17,7 @@ from tempfile import NamedTemporaryFile
 from typing import IO, Callable, Mapping, Sequence
 
 from punch.job import DataProduct, K6Job, data_env_name
+from punch.load import DEFAULT_LOAD, Load, applied_load_failure, load_environment, load_parameters
 
 DATA_TAG_PATTERN = re.compile(r"^\[DATA ([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)\] ?(.*)$")
 PROCESS_STOP_TIMEOUT_SECONDS = 1.0
@@ -54,9 +55,9 @@ def build_compose_run_command(
     *,
     container_name: str | None = None,
     data_env: Mapping[str, str] | None = None,
-    config: Path | None = None,
+    load: Load = DEFAULT_LOAD,
 ) -> list[str]:
-    """One `compose run`; `config` (default `spec.k6.baseline`) becomes `k6 run --config`."""
+    """One `compose run`; a JSON load is mounted and passed as `k6 run --config`."""
     command = [
         "docker",
         "compose",
@@ -67,16 +68,17 @@ def build_compose_run_command(
     ]
     if container_name is not None:
         command.extend(["--name", container_name])
-    config = config if config is not None else job.k6_baseline
-    if config is not None:
-        command.extend(["-v", f"{Path(config).resolve()}:{K6_CONFIG_MOUNT}:ro"])
+    if load.config is not None:
+        command.extend(["-v", f"{load.config.resolve()}:{K6_CONFIG_MOUNT}:ro"])
     for name in job.forward_environment:
         if name in environment:
             command.extend(["-e", f"{name}={environment[name]}"])
     for name, value in (data_env or {}).items():
         command.extend(["-e", f"{name}={value}"])
+    for name, value in load_environment(load).items():
+        command.extend(["-e", f"{name}={value}"])
     command.extend([job.compose_service, "run", job.k6_script])
-    if config is not None:
+    if load.config is not None:
         command.extend(["--config", K6_CONFIG_MOUNT])
     return command
 
@@ -500,11 +502,11 @@ def execute_job(
     stdout: IO[str] | None = None,
     stderr: IO[str] | None = None,
     log_path: Path | None = None,
-    config: Path | None = None,
+    load: Load = DEFAULT_LOAD,
 ) -> ExecutionResult:
     overrides = dict(data_overrides or {})
     data_env = data_environment(job, overrides, optional_choices)
-    command = build_compose_run_command(job, environment, data_env=data_env, config=config)
+    command = build_compose_run_command(job, environment, data_env=data_env, load=load)
 
     def fail_before_start(failure: str) -> ExecutionResult:
         return _result(job, command, child_exit_code=None, passed=False, failure=failure)
@@ -518,6 +520,10 @@ def execute_job(
         return fail_before_start(preflight_failure)
     if not docker_run_confirmed:
         return fail_before_start("Docker Compose run was not confirmed")
+    if load.source == "parameters" and job.summary_output is None:
+        return fail_before_start(
+            "a parameters load needs outputs.summary so the run can prove the script applied it"
+        )
     missing = [name for name in job.required_environment if not environment.get(name)]
     if missing:
         return fail_before_start(f"missing required environment: {', '.join(missing)}")
@@ -556,13 +562,17 @@ def execute_job(
             log_path.parent.mkdir(parents=True, exist_ok=True)
             log_file = log_path.open("w", encoding="utf-8")
 
+        if load.source == "parameters":
+            assert job.summary_output is not None
+            job.summary_output.path.unlink(missing_ok=True)
+
         container_name = f"punch-{os.getpid()}-{uuid.uuid4().hex[:12]}"
         command = build_compose_run_command(
             job,
             environment,
             container_name=container_name,
             data_env=data_env,
-            config=config,
+            load=load,
         )
         try:
             proc = subprocess.Popen(
@@ -694,6 +704,11 @@ def execute_job(
                 passed=False,
                 failure=f"no [DATA {empty[0]}] records were produced",
             )
+        if load.source == "parameters":
+            assert job.summary_output is not None
+            mismatch = applied_load_failure(job.summary_output.path, load_parameters(load))
+            if mismatch is not None:
+                return finish(child_exit_code=child_exit_code, passed=False, failure=mismatch)
         for sink in sinks.values():
             sink.publish()
         return finish(child_exit_code=child_exit_code, passed=True, failure=None)

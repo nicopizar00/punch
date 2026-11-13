@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from punch.job import load_job
 from punch.load import (
+    APPLIED_MISMATCH,
     DEFAULT,
     DEFAULT_LOAD,
     QUICK,
@@ -20,6 +21,7 @@ from punch.load import (
     LoadError,
     Parameters,
     add_load_arguments,
+    applied_load_failure,
     baseline_load,
     config_load,
     describe,
@@ -196,6 +198,31 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(peak_vus({"scenarios": pair}), 5)
         with self.assertRaises(LoadError):
             peak_vus({"scenarios": {}})
+
+
+class AppliedLoadTests(unittest.TestCase):
+    def check(self, document) -> str | None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "summary.json"
+            if document is not None:
+                path.write_text(json.dumps(document), encoding="utf-8")
+            return applied_load_failure(path, QUICK)
+
+    def test_extra_options_key_still_matches(self) -> None:
+        record = {"source": "parameters", **scenario(QUICK, browser=True)}
+        self.assertIsNone(self.check({"punchLoad": record}))
+
+    def test_missing_file_fails(self) -> None:
+        self.assertIn(APPLIED_MISMATCH, self.check(None))
+
+    def test_absent_or_null_record_fails(self) -> None:
+        self.assertIn(APPLIED_MISMATCH, self.check({}))
+        self.assertIn(APPLIED_MISMATCH, self.check({"punchLoad": None}))
+
+    def test_wrong_source_or_scenario_fails(self) -> None:
+        self.assertIn(APPLIED_MISMATCH, self.check({"punchLoad": {**scenario(QUICK)}}))
+        other = {"source": "parameters", **scenario(QUICK), "iterations": 6}
+        self.assertIn(APPLIED_MISMATCH, self.check({"punchLoad": other}))
 
 
 class DescribeTests(unittest.TestCase):

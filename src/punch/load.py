@@ -10,6 +10,7 @@ scenario for every case in `src/tests/support/load-cases.json`.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from dataclasses import dataclass
 from fractions import Fraction
@@ -557,3 +558,24 @@ def load_from_arguments(
     if args.executor is not None:
         return parameters_load(parse_parameters(args.executor, given))
     return DEFAULT_LOAD
+
+
+APPLIED_MISMATCH = "the script did not apply the load parameters"
+
+
+def applied_load_failure(summary_path: Path, parameters: Parameters) -> str | None:
+    """Why the summary does not prove the script applied `parameters`, or None if it does."""
+    try:
+        document = json.loads(summary_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return f"{APPLIED_MISMATCH}: cannot read {summary_path}: {error}"
+    record = document.get("punchLoad") if isinstance(document, dict) else None
+    if not isinstance(record, dict):
+        return f"{APPLIED_MISMATCH}: {summary_path} has no punchLoad record"
+    if record.get("source") != "parameters":
+        return f"{APPLIED_MISMATCH}: the script reported source {record.get('source')!r}"
+    applied = {key: value for key, value in record.items() if key not in ("source", "options")}
+    expected = scenario(parameters)
+    if applied != expected:
+        return f"{APPLIED_MISMATCH}: the script applied {applied}, expected {expected}"
+    return None
