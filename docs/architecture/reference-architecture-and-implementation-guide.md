@@ -60,7 +60,7 @@ know nothing about orchestration.
 | Loader              | [`job.py`](../../src/punch/job.py)   | Immutable models, strict YAML/JSON, path containment       |
 | Catalog             | [`catalog.py`](../../src/punch/catalog.py)     | Cross-job dataset links and lookups                        |
 | Data planner        | [`data_plan.py`](../../src/punch/data_plan.py) | Source choice and producer switching (pure)                |
-| Sizing planner      | [`sizing.py`](../../src/punch/sizing.py)       | Demand normalization, sizing math, generated config (pure) |
+| Sizing planner      | [`sizing.py`](../../src/punch/sizing.py)       | Demand normalization, sizing math, producer load parameters (pure) |
 | Executor            | [`execution.py`](../../src/punch/execution.py) | Command vector, preflight, child lifecycle, datasets       |
 
 Adapters depend on engine modules; engine modules never import presentation.
@@ -109,7 +109,7 @@ print `[DATA <dataset>] <csv-row>` on stdout; consumers receive
 | Type              | Holds                                                             |
 | ----------------- | ----------------------------------------------------------------- |
 | `DataPlan`        | Job that will actually run, chosen sources, any switch            |
-| `SizingPlan`      | Target demand, margin, producer iterations/VUs, generated config  |
+| `SizingPlan`      | Target demand, margin, producer iterations/VUs, load parameters       |
 | `ExecutionResult` | Command, child exit code or preflight failure, dataset row counts |
 
 A preflight failure has no child exit code; a child failure keeps its code.
@@ -145,40 +145,46 @@ A preflight failure has no child exit code; a child failure keeps its code.
 | Question         | Options selection               | Size for a target (`--size-for`)      |
 | ---------------- | ------------------------------- | ------------------------------------- |
 | Intent           | Load shape for the selected run | Enough rows for a later consumer      |
-| Config read      | Selected job's config           | Target's config (demand input)        |
-| Config executed  | That JSON as-is                 | Generated producer config             |
+| Load read        | Selected load                   | Target's load (demand input)          |
+| Load applied     | That load as-is                 | Producer `shared-iterations` parameters |
 | Job run          | Selected job                    | Producer only; target never runs      |
 | Datasets written | Operator's `--produce` choice   | Linked target datasets, automatically |
 
-Sizing math (exact `Fraction` arithmetic; one row per iteration):
+Sizing math (exact `Fraction` arithmetic; one row per iteration). The target's
+load is any single-scenario load, from parameters, a named load, or a JSON:
 
 ```text
-shared-iterations:  Y = iterations
-per-vu-iterations:  Y = vus × iterations
-constant-vus:       Y = ceil(vus × durationSeconds / targetIterationSeconds)
+shared-iterations:       Y = iterations
+per-vu-iterations:       Y = vus × iterations
+constant-vus:            Y = ceil(vus × durationSeconds / targetIterationSeconds)
+ramping-vus:             Y = ceil(VU-seconds under the stages / targetIterationSeconds)
+constant-arrival-rate:   Y = ceil(rate × durationSeconds / timeUnitSeconds)
+ramping-arrival-rate:    Y = ceil(area under the stages / timeUnitSeconds)
 
 producer iterations N = ceil(Y × (1 + targetMargin))
 producer VUs        V = min(N, max(1, ceil(N × producerIterationSeconds / producerMaxSeconds)))
 ```
 
-The producer runs a copy of its own config rewritten to `shared-iterations`
-with `N` and `V`, keeping executor-independent scenario keys. Other executors,
-staged or multi-scenario shapes, and missing sizing inputs fail before Docker.
-Punch warns when produced rows fall short of `Y`.
+The arrival-rate counts are upper bounds, since a target can drop iterations.
+The producer runs as `shared-iterations` load parameters with `N` iterations,
+`V` VUs, and `maxDuration` equal to `producerMaxSeconds` plus 30 s; no JSON is
+written. A JSON load with more than one scenario, a producer without sizing
+inputs or `outputs.summary`, and a target without `spec.sizing` fail before
+Docker. Punch warns when produced rows fall short of `Y`.
 
 ## 5. Design decisions
 
 | Decision                    | Why                                                  | Cost or limit                                        |
 | --------------------------- | ---------------------------------------------------- | ---------------------------------------------------- |
 | Declarative YAML jobs       | Workloads reviewable, consumer-owned; engine generic | Strict schema and migration discipline               |
-| Native k6 JSON configs      | No second load model; configs work outside Punch     | Script options can override; needs contract tests    |
+| Named loads, parameters, JSON | One load per run; JSON works outside Punch ([ADR 0008](../decisions/0008-load-parameters.md)) | Two scenario builders; script options can override a JSON |
 | Compose-mediated execution  | Reproducible toolchain; no host k6/Node              | Docker required; heavier startup                     |
 | One job per run             | Clear cancellation, exit codes, evidence             | A Punch workflow needs repeated runs or a scheduler  |
 | Filesystem catalog/datasets | Offline, inspectable, portable                       | No concurrent-writer coordination or history         |
 | Pure planners               | CLI, menu, tests share one policy                    | Assembly root must keep UI out of planners           |
 | Tagged stdout + atomic swap | No data service; no partial publication              | Producers follow the line protocol; low volume only  |
 | Environment allow-list      | Limits secret leakage                                | Authors maintain forwarded/required names            |
-| Generated sizing config     | Reproducible demand; target untouched                | Single-shape policies; assumes one row per iteration |
+| Sizing as load parameters   | Reproducible demand; target untouched; no file       | Assumes one row per iteration; arrival-rate is an upper bound |
 
 ## 6. Reproduce independently
 
@@ -218,7 +224,7 @@ Use neutral sample jobs; keep business URLs, credentials, and data out.
 | Catalog links                        | [`catalog.py`](../../src/punch/catalog.py)     | [`test_catalog.py`](../../tests/test_catalog.py)                                                                               |
 | Data planning and switching          | [`data_plan.py`](../../src/punch/data_plan.py) | [`test_data_plan.py`](../../tests/test_data_plan.py)                                                                           |
 | Command, streams, data, cancellation | [`execution.py`](../../src/punch/execution.py) | [`test_execution.py`](../../tests/test_execution.py)                                                                           |
-| Sizing and generated config          | [`sizing.py`](../../src/punch/sizing.py)       | [`test_sizing.py`](../../tests/test_sizing.py)                                                                                 |
+| Sizing and producer load parameters  | [`sizing.py`](../../src/punch/sizing.py)       | [`test_sizing.py`](../../tests/test_sizing.py)                                                                                 |
 | Interactive selection                | [`menu.py`](../../src/punch/menu.py)           | [`test_menu.py`](../../tests/test_menu.py)                                                                                     |
 | CLI sequencing and evidence          | [`__main__.py`](../../src/punch/__main__.py)   | [`test_cli.py`](../../tests/test_cli.py)                                                                                       |
 | End-to-end contracts                 | —                                              | [`test_ci_contract.py`](../../tests/test_ci_contract.py), [`test_job_coverage.py`](../../tests/test_job_coverage.py) |
