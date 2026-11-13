@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -20,6 +19,7 @@ from typing import Any, Mapping
 
 from punch.catalog import JobCatalog
 from punch.job import JobError, K6Job, read_k6_config
+from punch.load import parse_duration
 
 # Top-level k6 execution shortcuts; a sized producer config replaces them.
 SHORTCUT_KEYS = ("vus", "iterations", "duration", "stages")
@@ -27,15 +27,6 @@ SHORTCUT_KEYS = ("vus", "iterations", "duration", "stages")
 # (executor-independent ones, plus maxDuration, valid for shared-iterations).
 KEPT_SCENARIO_KEYS = ("exec", "env", "tags", "options", "startTime", "gracefulStop", "maxDuration")
 ESTIMABLE_EXECUTORS = ("shared-iterations", "per-vu-iterations", "constant-vus")
-
-_DURATION = re.compile(r"(?:\d+(?:\.\d+)?(?:ms|s|m|h))+")
-_DURATION_GROUP = re.compile(r"(\d+(?:\.\d+)?)(ms|s|m|h)")
-_UNIT_SECONDS = {
-    "ms": Fraction(1, 1000),
-    "s": Fraction(1),
-    "m": Fraction(60),
-    "h": Fraction(3600),
-}
 
 
 class SizingError(ValueError):
@@ -61,19 +52,6 @@ class SizingPlan:
 def _exact(value: float) -> Fraction:
     # str() first: Fraction(0.1) is the binary float, Fraction("0.1") is 1/10.
     return Fraction(str(value))
-
-
-def parse_duration(text: str) -> Fraction:
-    """Seconds in a k6 duration string such as `5m`, `1h30m`, or `500ms`."""
-    if not _DURATION.fullmatch(text):
-        raise ValueError(f"invalid duration {text!r}")
-    seconds = sum(
-        (Fraction(number) * _UNIT_SECONDS[unit] for number, unit in _DURATION_GROUP.findall(text)),
-        Fraction(0),
-    )
-    if seconds <= 0:
-        raise ValueError(f"invalid duration {text!r}")
-    return seconds
 
 
 def _positive_int(source: Mapping[str, Any], name: str) -> int:

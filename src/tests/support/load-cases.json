@@ -1,0 +1,415 @@
+{
+  "cases": [
+    {
+      "name": "no PUNCH_LOAD",
+      "env": {},
+      "browser": false,
+      "source": "default",
+      "scenario": {
+        "executor": "per-vu-iterations",
+        "vus": 1,
+        "iterations": 1,
+        "maxDuration": "10m"
+      }
+    },
+    {
+      "name": "no PUNCH_LOAD, browser",
+      "env": {},
+      "browser": true,
+      "source": "default",
+      "scenario": {
+        "executor": "per-vu-iterations",
+        "vus": 1,
+        "iterations": 1,
+        "maxDuration": "10m",
+        "options": {
+          "browser": {
+            "type": "chromium"
+          }
+        }
+      }
+    },
+    {
+      "name": "config",
+      "env": {
+        "PUNCH_LOAD": "config"
+      },
+      "browser": true,
+      "source": "config",
+      "scenario": null
+    },
+    {
+      "name": "quick",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+        "PUNCH_LOAD_VUS": "1",
+        "PUNCH_LOAD_ITERATIONS": "5",
+        "PUNCH_LOAD_MAX_DURATION": "5m"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "shared-iterations",
+        "vus": 1,
+        "iterations": 5,
+        "maxDuration": "5m"
+      }
+    },
+    {
+      "name": "quick, browser",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+        "PUNCH_LOAD_VUS": "1",
+        "PUNCH_LOAD_ITERATIONS": "5",
+        "PUNCH_LOAD_MAX_DURATION": "5m"
+      },
+      "browser": true,
+      "source": "parameters",
+      "scenario": {
+        "executor": "shared-iterations",
+        "vus": 1,
+        "iterations": 5,
+        "maxDuration": "5m",
+        "options": {
+          "browser": {
+            "type": "chromium"
+          }
+        }
+      }
+    },
+    {
+      "name": "constant-vus, required only",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-vus",
+        "PUNCH_LOAD_DURATION": "1m"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "constant-vus",
+        "duration": "1m"
+      }
+    },
+    {
+      "name": "ramping-vus, required only",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "ramping-vus",
+        "PUNCH_LOAD_STAGES": "30s:5,2m:5,30s:0"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "ramping-vus",
+        "stages": [
+          {
+            "duration": "30s",
+            "target": 5
+          },
+          {
+            "duration": "2m",
+            "target": 5
+          },
+          {
+            "duration": "30s",
+            "target": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "constant-arrival-rate, required only",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-arrival-rate",
+        "PUNCH_LOAD_DURATION": "2m",
+        "PUNCH_LOAD_RATE": "1",
+        "PUNCH_LOAD_PRE_ALLOCATED_VUS": "2"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "constant-arrival-rate",
+        "duration": "2m",
+        "rate": 1,
+        "preAllocatedVUs": 2
+      }
+    },
+    {
+      "name": "ramping-arrival-rate, required only",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "ramping-arrival-rate",
+        "PUNCH_LOAD_STAGES": "30s:10,1m:10",
+        "PUNCH_LOAD_PRE_ALLOCATED_VUS": "5"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "ramping-arrival-rate",
+        "stages": [
+          {
+            "duration": "30s",
+            "target": 10
+          },
+          {
+            "duration": "1m",
+            "target": 10
+          }
+        ],
+        "preAllocatedVUs": 5
+      }
+    },
+    {
+      "name": "shared-iterations, all values",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+        "PUNCH_LOAD_VUS": "2",
+        "PUNCH_LOAD_ITERATIONS": "10",
+        "PUNCH_LOAD_MAX_DURATION": "5m"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "shared-iterations",
+        "vus": 2,
+        "iterations": 10,
+        "maxDuration": "5m"
+      }
+    },
+    {
+      "name": "per-vu-iterations, all values",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "per-vu-iterations",
+        "PUNCH_LOAD_VUS": "2",
+        "PUNCH_LOAD_ITERATIONS": "10",
+        "PUNCH_LOAD_MAX_DURATION": "5m"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "per-vu-iterations",
+        "vus": 2,
+        "iterations": 10,
+        "maxDuration": "5m"
+      }
+    },
+    {
+      "name": "constant-vus, all values",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-vus",
+        "PUNCH_LOAD_VUS": "5",
+        "PUNCH_LOAD_DURATION": "1m"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "constant-vus",
+        "vus": 5,
+        "duration": "1m"
+      }
+    },
+    {
+      "name": "ramping-vus, all values",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "ramping-vus",
+        "PUNCH_LOAD_START_VUS": "0",
+        "PUNCH_LOAD_STAGES": "30s:5,2m:5,30s:0"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "ramping-vus",
+        "startVUs": 0,
+        "stages": [
+          {
+            "duration": "30s",
+            "target": 5
+          },
+          {
+            "duration": "2m",
+            "target": 5
+          },
+          {
+            "duration": "30s",
+            "target": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "constant-arrival-rate, all values",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-arrival-rate",
+        "PUNCH_LOAD_DURATION": "2m",
+        "PUNCH_LOAD_RATE": "1",
+        "PUNCH_LOAD_TIME_UNIT": "1s",
+        "PUNCH_LOAD_PRE_ALLOCATED_VUS": "2",
+        "PUNCH_LOAD_MAX_VUS": "6"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "constant-arrival-rate",
+        "duration": "2m",
+        "rate": 1,
+        "timeUnit": "1s",
+        "preAllocatedVUs": 2,
+        "maxVUs": 6
+      }
+    },
+    {
+      "name": "ramping-arrival-rate, all values",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "ramping-arrival-rate",
+        "PUNCH_LOAD_STAGES": "30s:10,1m:10",
+        "PUNCH_LOAD_START_RATE": "0",
+        "PUNCH_LOAD_TIME_UNIT": "1s",
+        "PUNCH_LOAD_PRE_ALLOCATED_VUS": "5",
+        "PUNCH_LOAD_MAX_VUS": "20"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "ramping-arrival-rate",
+        "stages": [
+          {
+            "duration": "30s",
+            "target": 10
+          },
+          {
+            "duration": "1m",
+            "target": 10
+          }
+        ],
+        "startRate": 0,
+        "timeUnit": "1s",
+        "preAllocatedVUs": 5,
+        "maxVUs": 20
+      }
+    },
+    {
+      "name": "ramping-vus, stages with spaces",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "ramping-vus",
+        "PUNCH_LOAD_STAGES": "30s:5, 1m:0"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "ramping-vus",
+        "stages": [
+          {
+            "duration": "30s",
+            "target": 5
+          },
+          {
+            "duration": "1m",
+            "target": 0
+          }
+        ]
+      },
+      "canonical": false
+    },
+    {
+      "name": "error: unknown PUNCH_LOAD",
+      "env": {
+        "PUNCH_LOAD": "fast"
+      },
+      "error": true
+    },
+    {
+      "name": "error: unknown executor",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "spike"
+      },
+      "error": true
+    },
+    {
+      "name": "error: missing executor",
+      "env": {
+        "PUNCH_LOAD": "parameters"
+      },
+      "error": true
+    },
+    {
+      "name": "error: stray value",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-vus",
+        "PUNCH_LOAD_DURATION": "1m",
+        "PUNCH_LOAD_RATE": "2"
+      },
+      "error": true
+    },
+    {
+      "name": "error: missing required",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-arrival-rate",
+        "PUNCH_LOAD_RATE": "1",
+        "PUNCH_LOAD_DURATION": "1m"
+      },
+      "error": true
+    },
+    {
+      "name": "error: zero VUs",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+        "PUNCH_LOAD_VUS": "0"
+      },
+      "error": true
+    },
+    {
+      "name": "error: bad duration",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-vus",
+        "PUNCH_LOAD_DURATION": "2 minutes"
+      },
+      "error": true
+    },
+    {
+      "name": "error: bad stages",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "ramping-vus",
+        "PUNCH_LOAD_STAGES": "30s-5"
+      },
+      "error": true
+    },
+    {
+      "name": "error: max below pre-allocated",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-arrival-rate",
+        "PUNCH_LOAD_DURATION": "1m",
+        "PUNCH_LOAD_RATE": "1",
+        "PUNCH_LOAD_PRE_ALLOCATED_VUS": "4",
+        "PUNCH_LOAD_MAX_VUS": "2"
+      },
+      "error": true
+    },
+    {
+      "name": "error: unknown variable",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+        "PUNCH_LOAD_FOO": "1"
+      },
+      "error": true
+    }
+  ]
+}
