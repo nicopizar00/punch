@@ -44,8 +44,9 @@ Per result:
 | `skipped` | `true` when `all` skipped the job for missing required environment |
 | `switchedFrom` | Jobs a producer pick replaced, in order |
 | `dataSources` | `{"<dataset>": "default" \| "<path>"}` for each dataset read |
-| `config` | k6 options JSON passed as `--config`; absent when none |
-| `sizing` | With `--size-for`: `target`, `datasets`, `shape`, `preset`, `rowsNeeded`, `margin`, `producerIterations`, `producerVus`, `producedRows`, `short` |
+| `load` | The load applied: `name`, `source` (`default`, `parameters`, or `config`), and a `summary` line |
+| `config` | k6 options JSON passed as `--config`; absent when the load is not a JSON |
+| `sizing` | With `--size-for`: `target`, `datasets`, `targetLoad`, `rowsNeeded`, `margin`, `producerIterations`, `producerVus`, `producedRows`, `short` |
 
 The last five appear only when they apply. A data file left by an earlier run
 is not evidence for this one.
@@ -65,7 +66,7 @@ current directory when beneath it, absolute otherwise.
   "steps": [
     {"step": 1, "job": "http-cart", "load": "auto",
      "label": "auto: sized for step 2 (7 iterations, 1 VU)",
-     "config": "reports/state/k6-config-http-cart.json", "sizing": {"...": "..."},
+     "config": null, "sizing": {"...": "..."},
      "produce": ["carts"], "reads": {}, "builtIn": [],
      "status": "passed", "exitCode": 0, "failure": null, "rows": {"carts": 7}}
   ],
@@ -77,9 +78,10 @@ current directory when beneath it, absolute otherwise.
 |---|---|
 | `outcome` | `running`, `passed`, `failed`, or `interrupted` |
 | `passed` | `true` only when `outcome` is `passed` |
-| `steps[].load` | `auto`, `job default`, or the options file |
+| `steps[].requested` | The load the plan asked for, as a name or the step's load |
+| `steps[].load` | The load applied: `name`, `source`, and a `summary` line |
 | `steps[].label` | The plan's load text for the step |
-| `steps[].config` | The file passed as `--config`; `null` for script options |
+| `steps[].config` | The file passed as `--config`; `null` when the load is not a JSON |
 | `steps[].sizing` | For a sized step: the `sizing` keys `punch-run.json` records; `producedRows` and `short` are `null` until the step runs |
 | `steps[].status` | `pending`, `passed`, `failed`, `skipped`, or `interrupted` |
 | `steps[].exitCode` | The k6 container's code; `null` when no container started |
@@ -95,7 +97,6 @@ A menu workflow change is verified when this file shows `"passed": true`.
 | `reports/logs/k6-<job>.log` | Punch: the k6 container's stdout and stderr |
 | `reports/<script>-report.html`, `reports/<script>.json` | Each k6 script's `handleSummary` (`smoke`, `catalog-gate`, `order-journey`, `bff-checkout-journey`) |
 | `reports/state/test-context.json` | `order-journey`, `bff-checkout-journey` |
-| `reports/state/k6-config-<producer>.json` | Punch, for a sized producer run or a sized workflow step |
 | `reports/logs/{gateway-api,catalog-api,orders-api,postgres}.log` | Punch, with `--collect-logs` |
 
 ## Validate locally

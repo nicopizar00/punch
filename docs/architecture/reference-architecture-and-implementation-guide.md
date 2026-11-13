@@ -88,10 +88,15 @@ spec:
   sizing: { iterationSeconds: 1.1, maxSeconds: 270, margin: 0.15 }
 ```
 
-**Options.** A native k6 JSON object passed as `k6 run --config`, mounted
-read-only at `/punch/k6-config.json`. A one-run `--config` replaces
-`spec.k6.config`. k6 lets script options override the config, so scenarios
-must not export `scenarios`, `vus`, `iterations`, `duration`, or `stages`.
+**Load.** One load per run, chosen as a named load (`default`, `quick`,
+`baseline`), as parameters, or as a k6 options JSON. Parameters reach the
+script as `PUNCH_LOAD_*` variables that the shared `loadOptions` function
+turns into the scenario. A JSON load is passed as `k6 run --config`, mounted
+read-only at `/punch/k6-config.json`, with `PUNCH_LOAD=config` so
+`loadOptions` returns `{}`. `spec.k6.baseline` names the job's own JSON. k6
+lets script options override the config, so scenarios must not export
+`scenarios`, `vus`, `iterations`, `duration`, or `stages`. See
+[ADR 0008](../decisions/0008-load-parameters.md).
 
 **Datasets.** A name plus a fixed ordered column list. The catalog checks both
 directions before any run: targets exist and consume the dataset, every

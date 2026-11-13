@@ -25,7 +25,7 @@ dataset lifetime, design gaps, weak points against k6 practice, and other clouds
 | `job` | yes | `http-orders` | Job id, used in messages |
 | `script` | yes | `/scripts/scenarios/http-orders/http-orders.js` | k6 entry in the consumer image |
 | `base-url` | yes | `http://bff.shop.svc.cluster.local:3001` | `BASE_URL` |
-| `config` | no | `5-iterations` | Preset → `k6 run --config /punch/options/<config>.json` |
+| `config` | no | `5-iterations` | Preset → `k6 run --config /punch/options/<config>.json`; a non-empty `config` also sets `PUNCH_LOAD=config` so the script's `loadOptions` returns `{}`. Empty: no load variables, so the script applies `default` |
 | `forward` | no | `EXPECT_TEMPERATURE USERS` | Names `extra-env` may set |
 | `extra-env` | no | `EXPECT_TEMPERATURE=hot` | Space-separated `K=V`, each passed as `-e K=V`; values cannot contain spaces |
 | `requires` | no | `carts` | The one dataset that must exist with ≥ 1 row (more than one exits 2) |
@@ -213,7 +213,7 @@ job's facts, field by field:
 | `metadata.name` | `metadata.name` and the step's `job` |
 | `spec.compose.service` | `templateRef.template`: `k6`, or `k6-browser` when the service runs the k6 browser image |
 | `spec.k6.script` | `script`, the same absolute container path |
-| `spec.k6.config` | Default of the `config` Argo workflow parameter: the file name without `.json`. The file itself becomes a key of `punch-k6-options` |
+| `spec.k6.baseline` | Not read by the template. A thin template may default `config` to a JSON file name without `.json` (a preset or the baseline); the file itself becomes a key of `punch-k6-options`. Load parameters and `--quick` have no parameter on this runtime |
 | `spec.environment.forward` | `forward`: every name except `BASE_URL`, space-separated |
 | `BASE_URL`, forwarded from the host | Default of the `base-url` Argo workflow parameter: the target's in-cluster URL |
 | `spec.data.requires` | `requires`: at most one dataset |
@@ -271,7 +271,7 @@ With the Argo CLI:
 
 | `punch run` | Workflow parameter |
 | --- | --- |
-| `--config PATH` | `config`: a preset name, the key `<name>.json` in `punch-k6-options`, never a path |
+| `--config PATH` | `config`: a preset name, the key `<name>.json` in `punch-k6-options`, never a path. `--quick`, `--baseline`, and `--executor` have no counterpart |
 | `--produce DATASET` (repeatable, or `all`) | `produce`: comma-separated names, or `all` |
 | Host variables named in `spec.environment.forward` | `extra-env`: space-separated `NAME=VALUE` pairs, values without spaces |
 | `BASE_URL` from the host | `base-url` |

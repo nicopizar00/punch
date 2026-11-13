@@ -1,3 +1,5 @@
+> NOTE: partly superseded by ADR 0008 (load parameters); the decision below stays as written.
+
 # Spec — Native k6 config (`k6 run --config`)
 
 > **Status:** Implemented 2026-10-09. Supersedes the environment load-shape
