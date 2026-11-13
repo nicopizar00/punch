@@ -4,9 +4,10 @@ datasets that earlier steps write.
 Standard-library only. `first_jobs` and `next_jobs` list the jobs a workflow
 can start with and continue with, from the catalog's dataset links.
 `plan_workflow` links every read to the latest earlier writer, then resolves
-each step's k6 options from the last step back: an AUTO step that writes data
+each step's `Load` from the last step back: an AUTO step that writes data
 for a later step is sized for that reader with `punch.sizing.size_producer`,
-so a sized reader passes its own sized config to the step before it.
+so a sized reader passes its own sized load to the step before it. A step that
+cannot be sized runs `DEFAULT_LOAD`.
 `run_workflow` runs the plan, one `execute_job` call (one Docker Compose run)
 per step, stops at the first failure, and records
 <state_dir>/punch-workflow.json before step 1, after every step, and on
@@ -29,30 +30,37 @@ from punch.execution import (
     execute_job,
     print_metrics,
 )
-from punch.job import JobError, K6Job, read_k6_config
-from punch.load import DEFAULT_LOAD, LoadError, config_load
-from punch.load import Load as LoadSpec
+from punch.job import K6Job
+from punch.load import (
+    DEFAULT_LOAD,
+    Load,
+    LoadError,
+    load_evidence,
+    load_summary,
+    named_load,
+)
 from punch.sizing import (
     SizingError,
     SizingPlan,
     rows_needed,
     size_producer,
     sizing_evidence,
+    written_rows_warning,
 )
 
-# A step's load: AUTO (sized for its reader when Punch can size the pair), a
-# k6 options JSON path, or None (the job's own spec.k6.baseline, never sized).
+# A step's load: a `Load`, AUTO (sized for its reader when Punch can size the
+# pair, else default), or one of NAMED_LOADS resolved per job.
 AUTO = "auto"
-Load = str | Path | None
+StepLoad = Load | str
 
 
 @dataclass
 class WorkflowStep:
     number: int
     job: K6Job
-    load: Load
-    # The file passed as `--config`; None for a sized step or script options.
-    config_path: Path | None = None
+    load: StepLoad
+    # What the step runs; planning replaces the default for every other load.
+    resolved: Load = DEFAULT_LOAD
     sizing: SizingPlan | None = None
     sized_for: int | None = None
     produce: tuple[str, ...] = ()
@@ -139,7 +147,9 @@ def _and(items: Sequence[str]) -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
-def plan_workflow(jobs: Sequence[str], loads: Sequence[Load], catalog: JobCatalog) -> WorkflowPlan:
+def plan_workflow(
+    jobs: Sequence[str], loads: Sequence[StepLoad], catalog: JobCatalog
+) -> WorkflowPlan:
     """Validate, link, and size a workflow without running it. A bad request
     becomes an entry in `errors`, never an exception."""
     plan = WorkflowPlan(steps=[])
@@ -152,9 +162,9 @@ def plan_workflow(jobs: Sequence[str], loads: Sequence[Load], catalog: JobCatalo
 
 
 def _select_steps(
-    jobs: Sequence[str], loads: Sequence[Load], catalog: JobCatalog, plan: WorkflowPlan
+    jobs: Sequence[str], loads: Sequence[StepLoad], catalog: JobCatalog, plan: WorkflowPlan
 ) -> None:
-    """Check names and loads; read every options file; fill plan.steps."""
+    """Check names and loads; resolve every named load; fill plan.steps."""
     if not jobs or len(jobs) != len(loads):
         plan.errors.append(
             "a workflow needs at least one job and one load per job; "
@@ -172,16 +182,14 @@ def _select_steps(
             continue
         seen[name] = number
         step = WorkflowStep(number, job, load)
-        if isinstance(load, Path):
+        if isinstance(load, Load):
+            step.resolved = load
+        elif load != AUTO:
             try:
-                read_k6_config(load)
-            except JobError as error:
+                step.resolved = named_load(load, job)
+            except LoadError as error:
                 plan.errors.append(f"step {number} {name}: {error}")
                 continue
-            step.config_path = load
-        elif load != AUTO and load is not None:
-            plan.errors.append(f"step {number} {name}: unknown load {load!r}")
-            continue
         plan.steps.append(step)
 
 
@@ -242,41 +250,39 @@ def _sizing_reader(step: WorkflowStep, by_number: dict[int, WorkflowStep]) -> Wo
     return min(candidates, key=lambda reader: reader.number, default=None)
 
 
-def _step_load(step: WorkflowStep) -> LoadSpec:
-    """The load a step runs: its sized parameters, its config file, or the default."""
-    if step.sizing is not None:
-        return step.sizing.load
-    if step.config_path is not None:
-        return config_load(step.config_path)
-    return DEFAULT_LOAD
-
-
 def _resolve_configs(catalog: JobCatalog, plan: WorkflowPlan) -> None:
-    """Resolve each step's k6 options from the last step back, sizing AUTO writers."""
+    """Resolve each step's load from the last step back, sizing AUTO writers."""
     by_number = {step.number: step for step in plan.steps}
     for step in reversed(plan.steps):
-        if isinstance(step.load, Path):
-            continue  # read when the step was selected
-        reader = _sizing_reader(step, by_number) if step.load == AUTO else None
-        if reader is not None:
-            try:
-                sizing = size_producer(step.job, reader.name, catalog, _step_load(reader))
-            except (SizingError, LoadError) as error:
-                plan.warnings.append(
-                    f"step {step.number} {step.name}: not sized for step {reader.number} "
-                    f"({error}); it runs its default config"
-                )
-            else:
-                step.sizing, step.sized_for = sizing, reader.number
-                continue
-        step.config_path = step.job.k6_baseline
+        if step.load != AUTO:
+            continue  # a Load or a named load, resolved when the step was selected
+        reader = _sizing_reader(step, by_number)
+        if reader is None:
+            continue
+        try:
+            sizing = size_producer(step.job, reader.name, catalog, reader.resolved)
+        except (SizingError, LoadError) as error:
+            plan.warnings.append(
+                f"step {step.number} {step.name}: not sized for step {reader.number} "
+                f"({error}); it runs default"
+            )
+        else:
+            step.sizing, step.sized_for = sizing, reader.number
+            step.resolved = sizing.load
     for step in plan.steps:
         for dataset, readers in step.readers.items():
             reader = by_number[readers[0]]
             try:
-                step.rows_needed[dataset] = rows_needed(reader.job, _step_load(reader))
+                step.rows_needed[dataset] = rows_needed(reader.job, reader.resolved)
             except SizingError:
                 pass
+        if step.sizing is None and step.readers:
+            first = by_number[
+                min(number for readers in step.readers.values() for number in readers)
+            ]
+            warning = written_rows_warning(step.job, step.resolved, first.job, first.resolved)
+            if warning is not None:
+                plan.warnings.append(warning.removeprefix("[punch] warning: "))
 
 
 def step_label(step: WorkflowStep) -> str:
@@ -286,11 +292,7 @@ def step_label(step: WorkflowStep) -> str:
             f"auto: sized for step {step.sized_for} "
             f"({_count(step.sizing.iterations, 'iteration')}, {_count(step.sizing.vus, 'VU')})"
         )
-    if isinstance(step.load, Path):
-        return step.load.stem
-    if step.config_path is not None:
-        return f"job default ({step.config_path.stem})"
-    return "script options"
+    return load_summary(step.resolved)
 
 
 def data_label(step: WorkflowStep) -> str:
@@ -344,7 +346,7 @@ def run_workflow(
                 optional_choices=_optional_choices(step),
                 producers_of=catalog.producers_of,
                 docker_run_confirmed=True,
-                load=_step_load(step),
+                load=step.resolved,
             )
         except KeyboardInterrupt:
             record["status"] = "interrupted"
@@ -388,12 +390,6 @@ def _display(path: Path) -> str:
         return str(resolved)
 
 
-def _load_text(load: Load) -> str:
-    if isinstance(load, Path):
-        return _display(load)
-    return "job default" if load is None else "auto"
-
-
 def _evidence(plan: WorkflowPlan) -> dict[str, Any]:
     return {
         "version": 1,
@@ -404,9 +400,12 @@ def _evidence(plan: WorkflowPlan) -> dict[str, Any]:
             {
                 "step": step.number,
                 "job": step.name,
-                "load": _load_text(step.load),
+                "requested": step.load if isinstance(step.load, str) else step.load.name,
+                "load": load_evidence(step.resolved),
                 "label": step_label(step),
-                "config": _display(step.config_path) if step.config_path is not None else None,
+                "config": _display(step.resolved.config)
+                if step.resolved.config is not None
+                else None,
                 "sizing": _planned_sizing(step.sizing) if step.sizing is not None else None,
                 "produce": list(step.produce),
                 "reads": dict(step.reads),

@@ -74,6 +74,8 @@ def is_sizable_producer(job: K6Job) -> bool:
         sizing is not None
         and sizing.iteration_seconds is not None
         and sizing.max_seconds is not None
+        # A sized producer is a load-parameters run; Punch rejects one without a summary.
+        and job.summary_output is not None
     )
 
 

@@ -14,6 +14,7 @@ from rich.cells import cell_len
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from punch.load import DEFAULT_LOAD, load_summary
 from punch.menu import discover_jobs, run_menu
 
 DEFAULT_BASE_URL = "http://host.docker.internal:3001"
@@ -984,7 +985,8 @@ class MenuTests(unittest.TestCase):
             "  step 1  cart    auto: sized for step 2 (7 iterations, 1 VU)  (writes carts)",
             "  step 2  orders  auto: sized for step 3 (6 iterations, 1 VU)  "
             "(reads carts from step 1; writes orders)",
-            "  step 3  status  5-iterations  (reads orders from step 2)",
+            "  step 3  status  config 5-iterations.json: shared-iterations: 5 iterations shared "
+            "by 1 VU (max 5m)  (reads orders from step 2)",
             f"  BASE_URL  k6: {DEFAULT_BASE_URL}",
         ):
             self.assertIn(line, text)
@@ -1027,7 +1029,9 @@ class MenuTests(unittest.TestCase):
         rc, calls, text = self.run_workflow_menu(1, 0, 0, 0)
         self.assertEqual(rc, 0)
         self.assertEqual(len(calls), 4)
-        self.assertIn("  step 3  status  script options  (reads orders from step 2)", text)
+        self.assertIn(
+            f"  step 3  status  {load_summary(DEFAULT_LOAD)}  (reads orders from step 2)", text
+        )
         # status's script options run 1 iteration: orders ceil(1 x 1.15) = 2, cart 3.
         cart, orders, _ = self.fake_docker_calls()
         self.assertSizedRun(orders, 2)

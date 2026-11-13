@@ -785,6 +785,7 @@ class CliTests(unittest.TestCase):
         path = self.flows / "no-data.yaml"
         path.write_text(
             PLAIN_JOB.replace("name: plain-fixture", "name: no-data")
+            + "  outputs:\n    summary:\n      path: summary.json\n"
             + "  sizing:\n    iterationSeconds: 1\n    maxSeconds: 270\n",
             encoding="utf-8",
         )

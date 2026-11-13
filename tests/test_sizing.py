@@ -58,6 +58,7 @@ def job_yaml(
     requires: list[str] | None = None,
     sizing: dict | None = None,
     config: str | None = None,
+    summary: bool = True,
 ) -> str:
     lines = [
         "apiVersion: punch/v1",
@@ -74,6 +75,8 @@ def job_yaml(
     ]
     if config is not None:
         lines.append(f"    baseline: {config}")
+    if summary:
+        lines += ["  outputs:", "    summary:", "      path: summary.json"]
     lines += ["  data:", "    directory: data", "    mountedAt: /scripts/data"]
     if produces:
         lines.append("    produces:")
@@ -112,9 +115,20 @@ class SizingCase(unittest.TestCase):
         return f"{name}.json"
 
     def write_producer(
-        self, *, sizing=PRODUCER_SIZING, targets=("consumer",), config: str | None = None
+        self,
+        *,
+        sizing=PRODUCER_SIZING,
+        targets=("consumer",),
+        config: str | None = None,
+        summary: bool = True,
     ) -> None:
-        self.write("producer", produces={"carts": list(targets)}, sizing=sizing, config=config)
+        self.write(
+            "producer",
+            produces={"carts": list(targets)},
+            sizing=sizing,
+            config=config,
+            summary=summary,
+        )
 
     def write_consumer(self, *, sizing=TARGET_SIZING, name="consumer") -> None:
         self.write(name, requires=["carts"], sizing=sizing)
@@ -235,6 +249,13 @@ class SizingEligibilityTests(SizingCase):
     def test_non_sizable_producer_has_no_pairs(self) -> None:
         self.write_producer(sizing=None)
         catalog = load_catalog(self.root)
+        self.assertEqual(sizing_pairs(catalog.jobs["producer"], catalog), ())
+
+    def test_producer_without_a_summary_is_not_sizable(self) -> None:
+        # A sized producer is a load-parameters run, which needs outputs.summary.
+        self.write_producer(summary=False)
+        catalog = load_catalog(self.root)
+        self.assertFalse(is_sizable_producer(catalog.jobs["producer"]))
         self.assertEqual(sizing_pairs(catalog.jobs["producer"], catalog), ())
 
 

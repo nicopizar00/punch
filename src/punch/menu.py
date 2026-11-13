@@ -45,7 +45,7 @@ from punch.sizing import (
 )
 from punch.workflow import (
     AUTO,
-    Load,
+    StepLoad,
     WorkflowPlan,
     data_label,
     first_jobs,
@@ -525,7 +525,16 @@ def _run_workflow_menu(jobs_dir: Path, options_dir: Optional[Path], state_dir: P
     )
     answer = _prompt("Data sizing (each earlier step is sized for the next)? (Y/n)", default="y")
     sizing = not answer.lower().startswith("n")
-    loads: List[Load] = [*([AUTO] * (len(jobs) - 1)), picked] if sizing else [picked] * len(jobs)
+    # Task 11 rewrites this menu: a path becomes a config load, None the job baseline.
+    last_load: StepLoad = (
+        config_load(picked)
+        if picked is not None
+        else "baseline"
+        if last.k6_baseline is not None
+        else "default"  # a job without a baseline would be a plan error
+    )
+    earlier: StepLoad = AUTO if sizing else last_load
+    loads: List[StepLoad] = [*([earlier] * (len(jobs) - 1)), last_load]
     plan = plan_workflow(jobs, loads, catalog)
     if plan.errors:
         for error in plan.errors:
