@@ -947,7 +947,7 @@ time.sleep(30)
 
 
 _NO_SUMMARY = object()
-RECORD = {"source": "parameters", **scenario(QUICK)}
+RECORD = {"source": "parameters", "scenario": scenario(QUICK)}
 
 
 class LoadTests(unittest.TestCase):
@@ -1018,7 +1018,7 @@ class LoadTests(unittest.TestCase):
         self.assertTrue(result.passed, result.failure)
 
     def test_a_record_with_extra_options_passes(self) -> None:
-        result = self.run_quick({**RECORD, "options": {"browser": {}}})
+        result = self.run_quick({"source": "parameters", "scenario": scenario(QUICK, browser=True)})
         self.assertTrue(result.passed, result.failure)
 
     def test_a_missing_record_fails_with_the_mismatch(self) -> None:

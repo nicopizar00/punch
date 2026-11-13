@@ -209,8 +209,24 @@ class AppliedLoadTests(unittest.TestCase):
             return applied_load_failure(path, QUICK)
 
     def test_extra_options_key_still_matches(self) -> None:
-        record = {"source": "parameters", **scenario(QUICK, browser=True)}
+        record = {"source": "parameters", "scenario": scenario(QUICK, browser=True)}
         self.assertIsNone(self.check({"punchLoad": record}))
+
+    def test_a_non_object_scenario_fails(self) -> None:
+        record = {"source": "parameters", "scenario": [1]}
+        self.assertIn(APPLIED_MISMATCH, self.check({"punchLoad": record}))
+
+    def test_shared_parameter_cases_pass_their_own_record(self) -> None:
+        for case in CASES:
+            if case.get("error") or case["source"] != "parameters":
+                continue
+            with self.subTest(case=case["name"]):
+                record = {"source": case["source"], "scenario": case["scenario"]}
+                parameters = parameters_from_environment(case["env"])
+                with TemporaryDirectory() as directory:
+                    path = Path(directory) / "summary.json"
+                    path.write_text(json.dumps({"punchLoad": record}), encoding="utf-8")
+                    self.assertIsNone(applied_load_failure(path, parameters))
 
     def test_missing_file_fails(self) -> None:
         self.assertIn(APPLIED_MISMATCH, self.check(None))
@@ -220,8 +236,8 @@ class AppliedLoadTests(unittest.TestCase):
         self.assertIn(APPLIED_MISMATCH, self.check({"punchLoad": None}))
 
     def test_wrong_source_or_scenario_fails(self) -> None:
-        self.assertIn(APPLIED_MISMATCH, self.check({"punchLoad": {**scenario(QUICK)}}))
-        other = {"source": "parameters", **scenario(QUICK), "iterations": 6}
+        self.assertIn(APPLIED_MISMATCH, self.check({"punchLoad": {"scenario": scenario(QUICK)}}))
+        other = {"source": "parameters", "scenario": {**scenario(QUICK), "iterations": 6}}
         self.assertIn(APPLIED_MISMATCH, self.check({"punchLoad": other}))
 
 

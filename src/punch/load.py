@@ -574,7 +574,10 @@ def applied_load_failure(summary_path: Path, parameters: Parameters) -> str | No
         return f"{APPLIED_MISMATCH}: {summary_path} has no punchLoad record"
     if record.get("source") != "parameters":
         return f"{APPLIED_MISMATCH}: the script reported source {record.get('source')!r}"
-    applied = {key: value for key, value in record.items() if key not in ("source", "options")}
+    reported = record.get("scenario")
+    if not isinstance(reported, dict):
+        return f"{APPLIED_MISMATCH}: the punchLoad record has no scenario"
+    applied = {key: value for key, value in reported.items() if key != "options"}
     expected = scenario(parameters)
     if applied != expected:
         return f"{APPLIED_MISMATCH}: the script applied {applied}, expected {expected}"
