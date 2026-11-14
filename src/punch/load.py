@@ -402,10 +402,11 @@ def describe(parameters: Parameters) -> str:
         maximum = values.get("maxVUs", values["preAllocatedVUs"])
         sizing = f"(pre {values['preAllocatedVUs']}, max {_plural(maximum, 'VU')})"
         if executor == "constant-arrival-rate":
-            what = f"{values['rate']} iterations/{values['timeUnit']} for {values['duration']}"
+            rate = _plural(values["rate"], "iteration")
+            what = f"{rate}/{values['timeUnit']} for {values['duration']}"
         else:
             what = (
-                f"from {values['startRate']} iterations/{values['timeUnit']} "
+                f"from {_plural(values['startRate'], 'iteration')}/{values['timeUnit']} "
                 f"through {_stage_text(values['stages'])}"
             )
         what = f"{what} {sizing}"

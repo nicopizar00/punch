@@ -282,6 +282,20 @@ class DescribeTests(unittest.TestCase):
             describe(rate),
             "constant-arrival-rate: 20 iterations/1s for 2m (pre 10, max 50 VUs)",
         )
+        one = parse_parameters(
+            "constant-arrival-rate", {"rate": "1", "duration": "2m", "preAllocatedVUs": "1"}
+        )
+        self.assertEqual(
+            describe(one), "constant-arrival-rate: 1 iteration/1s for 2m (pre 1, max 1 VU)"
+        )
+        one_start = parse_parameters(
+            "ramping-arrival-rate",
+            {"startRate": "1", "stages": "1m:10", "preAllocatedVUs": "5"},
+        )
+        self.assertEqual(
+            describe(one_start),
+            "ramping-arrival-rate: from 1 iteration/1s through 1m:10 (pre 5, max 5 VUs)",
+        )
         ramp_rate = parse_parameters(
             "ramping-arrival-rate", {"stages": "30s:10,1m:10", "preAllocatedVUs": "5"}
         )
