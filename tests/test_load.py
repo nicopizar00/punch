@@ -361,6 +361,13 @@ class LoadArgumentTests(unittest.TestCase):
         with self.assertRaisesRegex(LoadError, "quick.json"):
             discover_presets(self.options_dir)
 
+    def test_config_refuses_a_reserved_preset_in_the_options_dir(self) -> None:
+        (self.options_dir / "5-iterations.json").write_text('{"iterations": 5}')
+        (self.options_dir / "baseline.json").write_text("{}")
+        for value in ("5-iterations", "quick"):
+            with self.subTest(config=value), self.assertRaisesRegex(LoadError, "baseline.json"):
+                load_from_arguments(self.parse("--config", value), self.job, self.options_dir)
+
     def test_discover_presets_lists_top_level_then_custom(self) -> None:
         self.assertEqual(
             discover_presets(self.options_dir),

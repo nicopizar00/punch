@@ -552,6 +552,8 @@ def load_from_arguments(
     if args.baseline:
         return baseline_load(job)
     if args.config is not None:
+        if options_dir is not None:
+            check_reserved(options_dir)
         if args.config in NAMED_LOADS:
             return named_load(args.config, job)
         return config_load(resolve_config(args.config, options_dir))
