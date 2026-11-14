@@ -151,6 +151,18 @@ class LoadJobTests(unittest.TestCase):
             ("[RUN_ID]", "[MISSING]"),
         )
 
+    def test_rejects_load_variables_in_environment(self) -> None:
+        for forward in ("[BASE_URL, RUN_ID, PUNCH_LOAD]", "[BASE_URL, RUN_ID, PUNCH_LOAD_VUS]"):
+            with self.subTest(forward=forward):
+                self.assertJobError(
+                    "environment.forward must not list PUNCH_LOAD.*set by Punch",
+                    ("[BASE_URL, RUN_ID]", forward),
+                )
+        self.assertJobError(
+            "environment.required must not list PUNCH_LOAD_EXECUTOR.*set by Punch",
+            ("[RUN_ID]", "[RUN_ID, PUNCH_LOAD_EXECUTOR]"),
+        )
+
     def test_rejects_compose_and_data_paths_outside_working_directory(self) -> None:
         self.assertJobError(
             "escapes spec.workingDirectory", ("docker-compose.yml", "../docker-compose.yml")

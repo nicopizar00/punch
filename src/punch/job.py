@@ -82,6 +82,8 @@ SIZING_KEYS = {"iterationSeconds", "maxSeconds", "margin"}
 COMPOSE_KEYS = {"file", "service"}
 K6_KEYS = {"script", "baseline"}
 ENVIRONMENT_KEYS = {"forward", "required"}
+# Punch sets PUNCH_LOAD and every PUNCH_LOAD_* variable from the load; a job cannot forward them.
+LOAD_ENV_PREFIX = "PUNCH_LOAD"
 OUTPUT_KEYS = {"summary"}
 DATA_KEYS = {"directory", "mountedAt", "produces", "requires", "optional"}
 PRODUCT_KEYS = {"dataset", "columns", "targets", "recommended"}
@@ -183,6 +185,11 @@ def _environment_names(value: Any, field: str) -> tuple[str, ...]:
             raise JobError(f"{field} entries must match {ENV_PATTERN.pattern}")
         if name in names:
             raise JobError(f"{field} must not contain duplicate names")
+        if name.startswith(LOAD_ENV_PREFIX):
+            raise JobError(
+                f"{field} must not list {name}: the {LOAD_ENV_PREFIX} variables are set by Punch "
+                "from the run's load"
+            )
         names.append(name)
     return tuple(names)
 
