@@ -346,6 +346,59 @@
       "canonical": false
     },
     {
+      "name": "shared-iterations, iterations equal to VUs",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+        "PUNCH_LOAD_VUS": "2",
+        "PUNCH_LOAD_ITERATIONS": "2"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "shared-iterations",
+        "vus": 2,
+        "iterations": 2
+      }
+    },
+    {
+      "name": "ramping-vus, zero-length stage",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "ramping-vus",
+        "PUNCH_LOAD_STAGES": "0s:5,30s:5"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "ramping-vus",
+        "stages": [
+          {
+            "duration": "0s",
+            "target": 5
+          },
+          {
+            "duration": "30s",
+            "target": 5
+          }
+        ]
+      }
+    },
+    {
+      "name": "constant-vus, exactly 1s",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-vus",
+        "PUNCH_LOAD_DURATION": "1s"
+      },
+      "browser": false,
+      "source": "parameters",
+      "scenario": {
+        "executor": "constant-vus",
+        "duration": "1s"
+      }
+    },
+    {
       "name": "error: unknown PUNCH_LOAD",
       "env": {
         "PUNCH_LOAD": "fast"
@@ -432,6 +485,44 @@
         "PUNCH_LOAD": "parameters",
         "PUNCH_LOAD_EXECUTOR": "shared-iterations",
         "PUNCH_LOAD_FOO": "1"
+      },
+      "error": true
+    },
+    {
+      "name": "error: shared-iterations with fewer iterations than VUs",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+        "PUNCH_LOAD_VUS": "5"
+      },
+      "error": true
+    },
+    {
+      "name": "error: constant-vus shorter than 1s",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-vus",
+        "PUNCH_LOAD_DURATION": "500ms"
+      },
+      "error": true
+    },
+    {
+      "name": "error: constant-arrival-rate shorter than 1s",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "constant-arrival-rate",
+        "PUNCH_LOAD_DURATION": "999ms",
+        "PUNCH_LOAD_RATE": "1",
+        "PUNCH_LOAD_PRE_ALLOCATED_VUS": "1"
+      },
+      "error": true
+    },
+    {
+      "name": "error: zero-length duration outside stages",
+      "env": {
+        "PUNCH_LOAD": "parameters",
+        "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+        "PUNCH_LOAD_MAX_DURATION": "0s"
       },
       "error": true
     }

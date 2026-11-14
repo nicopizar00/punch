@@ -161,6 +161,12 @@ class ParseDurationTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 parse_duration(text)
 
+    def test_zero_only_when_allowed(self) -> None:
+        self.assertEqual(parse_duration("0s", allow_zero=True), 0)
+        self.assertEqual(parse_duration("0m0s", allow_zero=True), 0)
+        with self.assertRaises(ValueError):
+            parse_duration("0x", allow_zero=True)
+
 
 class SizingMathTests(SizingCase):
     def test_iterations_shape_is_rows_needed(self) -> None:
@@ -291,6 +297,17 @@ class RowsForTests(SizingCase):
         for parameters, rows in cases:
             with self.subTest(executor=parameters.executor):
                 self.assertEqual(rows_for(self.target, parameters), rows)
+
+    def test_zero_length_stage_adds_no_rows(self) -> None:
+        # startVUs defaults to 1: the 0s stage jumps to 5 with no area; 5 × 30 / 1.1 = 137
+        ramping = parse_parameters("ramping-vus", {"stages": "0s:5,30s:5"})
+        self.assertEqual(rows_for(self.target, ramping), 137)
+        arrival = parse_parameters(
+            "ramping-arrival-rate", {"stages": "0s:10,1m:10", "preAllocatedVUs": "5"}
+        )
+        self.assertEqual(rows_for(self.target, arrival), 600)
+        only_zero = parse_parameters("ramping-vus", {"stages": "0s:5"})
+        self.assertEqual(rows_for(self.target, only_zero), 0)
 
     def test_duration_loads_need_iteration_seconds(self) -> None:
         self.write_consumer(sizing={"margin": 0.15})

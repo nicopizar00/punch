@@ -117,6 +117,26 @@ class ParameterTests(unittest.TestCase):
                 {"duration": "1m", "rate": "1", "preAllocatedVUs": "4", "maxVUs": "2"},
             )
 
+    def test_k6_executor_rules_name_the_flags(self) -> None:
+        with self.assertRaisesRegex(LoadError, "--iterations must be at least --vus.*1 below 5"):
+            parse_parameters("shared-iterations", {"vus": "5"})
+        for executor, raw in (
+            ("constant-vus", {"duration": "500ms"}),
+            ("constant-arrival-rate", {"duration": "999ms", "rate": "1", "preAllocatedVUs": "1"}),
+        ):
+            with self.subTest(executor=executor):
+                with self.assertRaisesRegex(LoadError, "--duration must be at least 1s"):
+                    parse_parameters(executor, raw)
+        self.assertEqual(
+            parse_parameters("constant-vus", {"duration": "1s"}).values, {"duration": "1s"}
+        )
+
+    def test_only_a_stage_may_last_zero_seconds(self) -> None:
+        self.assertEqual(parse_value("stages", "0s:5,30s:5"), (("0s", 5), ("30s", 5)))
+        for key in ("maxDuration", "duration", "timeUnit"):
+            with self.subTest(key=key), self.assertRaisesRegex(LoadError, "positive duration"):
+                parse_value(key, "0s")
+
     def test_parse_value_checks_one_value(self) -> None:
         self.assertEqual(parse_value("vus", "5"), 5)
         self.assertEqual(parse_value("stages", "30s:5, 1m:0"), (("30s", 5), ("1m", 0)))

@@ -98,10 +98,13 @@ def _pace(job: K6Job) -> Fraction:
 
 
 def _curve_area(start: Fraction, stages: Any) -> Fraction:
-    """Area under a piecewise-linear curve from `start` through each (duration, target) stage."""
+    """Area under a piecewise-linear curve from `start` through each (duration, target) stage.
+
+    A `0s` stage jumps to its target and adds no area.
+    """
     area, level = Fraction(0), start
     for duration, target in stages:
-        area += (level + target) / 2 * parse_duration(duration)
+        area += (level + target) / 2 * parse_duration(duration, allow_zero=True)
         level = Fraction(target)
     return area
 

@@ -108,6 +108,9 @@ K6_DEFAULTS: dict[str, Union[int, str]] = {
     "timeUnit": "1s",
 }
 
+# Executors whose `duration` k6 requires to be at least 1s.
+_AT_LEAST_ONE_SECOND = ("constant-vus", "constant-arrival-rate")
+
 _BROWSER_OPTIONS = {"browser": {"type": "chromium"}}
 
 
@@ -119,15 +122,18 @@ class Parameters:
     values: Mapping[str, Any]
 
 
-def parse_duration(text: str) -> Fraction:
-    """Seconds in a k6 duration string such as `5m`, `1h30m`, or `500ms`."""
+def parse_duration(text: str, *, allow_zero: bool = False) -> Fraction:
+    """Seconds in a k6 duration string such as `5m`, `1h30m`, or `500ms`.
+
+    Zero is invalid unless `allow_zero`: only a stage may last `0s`.
+    """
     if not _DURATION.fullmatch(text):
         raise ValueError(f"invalid duration {text!r}")
     seconds = sum(
         (Fraction(number) * _UNIT_SECONDS[unit] for number, unit in _DURATION_GROUP.findall(text)),
         Fraction(0),
     )
-    if seconds <= 0:
+    if seconds == 0 and not allow_zero:
         raise ValueError(f"invalid duration {text!r}")
     return seconds
 
@@ -141,11 +147,16 @@ def _count(text: str, minimum: int, flag: str) -> int:
     return number
 
 
-def _duration(text: str, flag: str) -> str:
+def _duration(text: str, flag: str, *, allow_zero: bool = False) -> str:
     try:
-        parse_duration(text)
+        parse_duration(text, allow_zero=allow_zero)
     except ValueError:
-        raise LoadError(f"{flag} must be a positive duration such as 30s or 1m, got {text!r}")
+        expected = (
+            "a duration such as 0s or 30s"
+            if allow_zero
+            else "a positive duration such as 30s or 1m"
+        )
+        raise LoadError(f"{flag} must be {expected}, got {text!r}")
     return text
 
 
@@ -155,7 +166,9 @@ def _stages(text: str, flag: str) -> tuple[Stage, ...]:
         duration, separator, target = item.strip().partition(":")
         if not separator:
             raise LoadError(f"{flag} must be <duration>:<target> pairs such as 30s:5, got {text!r}")
-        stages.append((_duration(duration.strip(), flag), _count(target.strip(), 0, flag)))
+        stages.append(
+            (_duration(duration.strip(), flag, allow_zero=True), _count(target.strip(), 0, flag))
+        )
     return tuple(stages)
 
 
@@ -204,6 +217,20 @@ def parse_parameters(executor: str, raw: Mapping[str, str]) -> Parameters:
         raise LoadError(
             f"{_BY_KEY['maxVUs'].flag} must be at least {_BY_KEY['preAllocatedVUs'].flag}, "
             f"got {values['maxVUs']} below {values['preAllocatedVUs']}"
+        )
+    # k6 refuses these only after Docker starts (k6 v2.3.0, `k6 inspect`).
+    if executor == "shared-iterations":
+        iterations = values.get("iterations", K6_DEFAULTS["iterations"])
+        vus = values.get("vus", K6_DEFAULTS["vus"])
+        if iterations < vus:
+            raise LoadError(
+                f"{_BY_KEY['iterations'].flag} must be at least {_BY_KEY['vus'].flag} "
+                f"for {executor}, got {iterations} below {vus}"
+            )
+    if executor in _AT_LEAST_ONE_SECOND and parse_duration(values["duration"]) < 1:
+        raise LoadError(
+            f"{_BY_KEY['duration'].flag} must be at least 1s for {executor}, "
+            f"got {values['duration']!r}"
         )
     return Parameters(executor, values)
 

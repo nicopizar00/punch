@@ -60,7 +60,11 @@ const REQUIRED_KEYS: Record<string, string[]> = {
 
 const DURATION = /^(?:[0-9]+(?:\.[0-9]+)?(?:ms|s|m|h))+$/;
 const DURATION_GROUP = /([0-9]+(?:\.[0-9]+)?)(?:ms|s|m|h)/g;
+const DURATION_PART = /^([0-9]+)(?:\.([0-9]+))?(ms|s|m|h)$/;
+const UNIT_MS: Record<string, number> = { ms: 1, s: 1000, m: 60000, h: 3600000 };
 const COUNT = /^[0-9]+$/;
+// Executors whose `duration` k6 requires to be at least 1s.
+const AT_LEAST_ONE_SECOND = ["constant-vus", "constant-arrival-rate"];
 
 function fail(message: string): never {
   throw new Error(message);
@@ -73,11 +77,26 @@ function count(text: string, minimum: number, name: string): number {
   return number;
 }
 
-function duration(text: string, name: string): string {
-  const positive =
-    DURATION.test(text) && (text.match(DURATION_GROUP) ?? []).some((g) => parseFloat(g) > 0);
-  if (!positive) fail(`${name} must be a positive duration such as 30s or 1m, got ${JSON.stringify(text)}`);
+// Zero is invalid unless allowZero: only a stage may last 0s.
+function duration(text: string, name: string, allowZero = false): string {
+  const valid =
+    DURATION.test(text) &&
+    (allowZero || (text.match(DURATION_GROUP) ?? []).some((g) => parseFloat(g) > 0));
+  if (!valid && allowZero) fail(`${name} must be a duration such as 0s or 30s, got ${JSON.stringify(text)}`);
+  if (!valid) fail(`${name} must be a positive duration such as 30s or 1m, got ${JSON.stringify(text)}`);
   return text;
+}
+
+// Whether a valid duration lasts at least 1s. Each part is scaled to whole
+// units of 10^-places ms, so the comparison is exact, as Python's Fraction is.
+function atLeastOneSecond(text: string): boolean {
+  const parts = (text.match(DURATION_GROUP) ?? []).map((part) => DURATION_PART.exec(part) as RegExpExecArray);
+  const places = Math.max(0, ...parts.map((part) => (part[2] ?? "").length));
+  const total = parts.reduce((sum, [, whole, fraction = "", unit]) => {
+    const scaled = Number(whole + fraction) * Math.pow(10, places - fraction.length);
+    return sum + scaled * UNIT_MS[unit];
+  }, 0);
+  return total >= 1000 * Math.pow(10, places);
 }
 
 function stages(text: string, name: string): { duration: string; target: number }[] {
@@ -86,7 +105,7 @@ function stages(text: string, name: string): { duration: string; target: number 
     const at = trimmed.indexOf(":");
     if (at < 0) fail(`${name} must be <duration>:<target> pairs such as 30s:5, got ${JSON.stringify(text)}`);
     return {
-      duration: duration(trimmed.slice(0, at).trim(), name),
+      duration: duration(trimmed.slice(0, at).trim(), name, true),
       target: count(trimmed.slice(at + 1).trim(), 0, name),
     };
   });
@@ -133,6 +152,17 @@ function scenarioFrom(env: Record<string, string | undefined>, browser: boolean)
     parsed.maxVUs < parsed.preAllocatedVUs
   ) {
     fail(`PUNCH_LOAD_MAX_VUS must be at least PUNCH_LOAD_PRE_ALLOCATED_VUS`);
+  }
+  // k6 refuses these only after Docker starts (k6 v2.3.0, `k6 inspect`).
+  if (executor === "shared-iterations") {
+    const iterations = typeof parsed.iterations === "number" ? parsed.iterations : 1;
+    const vus = typeof parsed.vus === "number" ? parsed.vus : 1;
+    if (iterations < vus) {
+      fail(`PUNCH_LOAD_ITERATIONS must be at least PUNCH_LOAD_VUS for ${executor}, got ${iterations} below ${vus}`);
+    }
+  }
+  if (AT_LEAST_ONE_SECOND.includes(executor) && !atLeastOneSecond(parsed.duration as string)) {
+    fail(`PUNCH_LOAD_DURATION must be at least 1s for ${executor}, got ${JSON.stringify(parsed.duration)}`);
   }
   return withBrowser({ executor, ...parsed }, browser);
 }
