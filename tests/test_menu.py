@@ -906,6 +906,18 @@ class MenuTests(unittest.TestCase):
         [call] = self.fake_docker_calls()
         self.assertEqual(self.sent_load(call)["PUNCH_LOAD_MAX_VUS"], "30")
 
+    def test_a_builder_load_k6_would_reject_returns_to_the_load_list(self) -> None:
+        self.write_job("fixture")
+        errors = io.StringIO()
+        # shared-iterations (index 0): vus 5, iterations and maxDuration left unset.
+        with patch("sys.stderr", errors):
+            rc, calls, _ = self.run_with_load(0, 0, 3, 0, 0, answers=["5", "", ""])
+        self.assertEqual(rc, 0)
+        self.assertIn("--iterations must be at least --vus", errors.getvalue())
+        self.assertEqual(calls[4][1]["title"], "Load for fixture:")
+        [call] = self.fake_docker_calls()
+        self.assertEqual(self.sent_load(call), {})
+
     def test_builder_run_without_a_summary_stops_before_docker(self) -> None:
         self.write_job("fixture")
         path = self.root / "fixture.yaml"

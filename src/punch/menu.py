@@ -393,7 +393,10 @@ def _choose_load(job: K6Job, options_dir: Path, title: str) -> Load:
         if kind == "baseline":
             return named_load("baseline", job)
         if kind == "build":
-            return parameters_load(_build_parameters(job))
+            try:
+                return parameters_load(_build_parameters(job))
+            except LoadError:
+                continue  # _build_parameters printed why; pick a load again
         preset = _choose_preset(options_dir)
         if preset is not None:
             return preset
