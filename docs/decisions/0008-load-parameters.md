@@ -30,8 +30,9 @@ Every run applies exactly one load, chosen in one of three ways:
    `maxDuration` 10m, equal to k6's own default. `quick` is
    `shared-iterations`, 1 VU, 5 iterations, `maxDuration` 5m. `baseline` is
    the job's own JSON, named by `spec.k6.baseline`, which replaces
-   `spec.k6.config`. The three names are reserved: a preset file with one of
-   them fails the catalog load.
+   `spec.k6.config`. The three names are reserved: the menu's preset list,
+   and `--config` resolved against an options directory, fail when that
+   directory holds a file named after one.
 2. **Load parameters.** An executor plus its values travel as
    `PUNCH_LOAD`, `PUNCH_LOAD_EXECUTOR`, and `PUNCH_LOAD_*` variables, set by
    the shared flag group (`--quick`, `--baseline`, `--config`, `--executor`,

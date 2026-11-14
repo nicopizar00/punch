@@ -14,8 +14,8 @@ Semantic Versioning.
 - CI lints `src` and `tests` with ruff 0.7.4 before the unit suite: Ruff's
   default rules plus import sorting, and `ruff format --check` at line length
   100 (`ruff.toml`).
-- Native k6 config: `spec.k6.config` and `punch run --config <path>` pass the
-  load shape as `k6 run --config`; the menu offers presets from `options/`.
+- Native k6 config: `punch run --config <path>` passes a k6 options JSON as
+  `k6 run --config`; the menu offers presets from `options/`.
 - Target data sizing: `spec.sizing` (`iterationSeconds`, `maxSeconds`,
   `margin`), the menu's `Size for a target workflow` mode, and
   `punch run --size-for <target>`.
@@ -29,6 +29,18 @@ Semantic Versioning.
 
 ### Changed
 
+- **Breaking:** every run applies one load (ADR 0008). `spec.k6.config` is
+  renamed `spec.k6.baseline`; a job that still uses `spec.k6.config` fails to
+  load with `spec.k6.config was renamed to spec.k6.baseline; rename the key`.
+  A run with no load input applies k6's default single iteration
+  (`per-vu-iterations`, 1 VU, 1 iteration, `maxDuration` 10m) instead of the
+  job's config. A sized producer runs as load parameters, and
+  `reports/state/k6-config-<producer>.json` is no longer written. Added: the
+  named loads `default`, `quick`, and `baseline` (`--quick`, `--baseline`,
+  `--config <name>`); load parameters (`--executor` plus its value flags,
+  carried as `PUNCH_LOAD` and `PUNCH_LOAD_*` variables and applied in k6 by
+  `loadOptions`); and the `punchLoad` evidence check, which fails a
+  parameters run whose summary does not show the script applied the load.
 - **Breaking:** the YAML unit is a Punch job: `kind: K6Job` (`apiVersion`
   stays `punch/v1`), `punch.job` (`K6Job`, `JobError`, `load_job`),
   `punch.catalog.JobCatalog`, `punch.execution.execute_job`, bundled jobs in

@@ -37,7 +37,7 @@ docker compose build
 |---|---|
 | `--quick` | The `quick` load: 1 VU sharing 5 iterations, `maxDuration` 5m |
 | `--baseline` | The job's `spec.k6.baseline` JSON |
-| `--config <value>` | A named load (`default`, `quick`, `baseline`), a preset name beneath `options/`, or a k6 options JSON path |
+| `--config <value>` | A named load (`default`, `quick`, `baseline`) or a k6 options JSON path |
 | `--executor <name>` plus value flags | A load from parameters; see [Load](#load) |
 | `--produce <dataset\|all>` | Write a declared dataset; repeatable. Without it nothing is written |
 | `--data <dataset>=<path\|default>` | Read a dataset from another file beneath `spec.data.directory`, or use an optional dataset's built-in default |
@@ -99,8 +99,9 @@ plain `k6 run`. The flags `--quick`, `--baseline`, `--config`, and
 | Parameters | `--executor <name>` plus the value flags that executor accepts | `PUNCH_LOAD_*` variables |
 | Preset or custom config | A k6 options JSON, chosen with `--config` (a menu preset from `options/` beside the jobs directory) | `k6 run --config` |
 
-`default`, `quick`, and `baseline` are reserved: loading a catalog fails when
-`options/` holds a file named after one. A job without `spec.k6.baseline`
+`default`, `quick`, and `baseline` are reserved: the menu's preset list, and
+`--config` resolved against an options directory, fail when that directory
+holds a file named after one. A job without `spec.k6.baseline`
 rejects `--baseline` with a message naming the key, and `spec.k6.config` fails
 to load with a message naming `spec.k6.baseline`.
 

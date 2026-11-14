@@ -21,11 +21,16 @@ Scope: `src/tests/`.
   `http_req_failed`, an `http_req_duration` percentile, and `checks`
   thresholds at the top of the file. Smoke tests may skip thresholds but call
   `check()`.
-- **Load shape.** A test either exports its own shape (`vus`, `duration`, …,
-  as the bundled tests do) or takes it from a k6 config
-  (`spec.k6.config` / `--config`). A test that takes it from a config must not
-  export `scenarios`, `vus`, `iterations`, `duration`, or `stages`; k6 lets
-  script options win.
+- **Load shape.** A test takes its load from Punch. It spreads
+  `...loadOptions()` from `support/load.ts` (`loadOptions({ browser: true })`
+  for a browser test) first in `options`, and exports no `scenarios`, `vus`,
+  `iterations`, `duration`, or `stages` of its own; k6 lets script options
+  win. Its job names the test's own load in `spec.k6.baseline`. A run's load
+  comes from a named load (`--quick`, `--baseline`, `--config <name>`), the
+  load flags (`--executor` plus its values), or `--config` with a k6 options
+  JSON. The bundled `smoke`, `gate`, `journey`, and `bff-checkout-journey`
+  tests still export fixed `vus` and `duration`, so a load from Punch does
+  not apply to them.
 - **`handleSummary` writes evidence:** `/reports/<script>-report.html` (via
   `support/report.ts`) and a compact `/reports/<script>.json`. Journeys also
   write `/reports/state/test-context.json`.

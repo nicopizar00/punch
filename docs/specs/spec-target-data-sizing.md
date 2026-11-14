@@ -1,3 +1,5 @@
+> NOTE: partly superseded by ADR 0008 (load parameters); the decision below stays as written.
+
 # Spec — Target data sizing
 
 > **Status:** Implemented 2026-10-08 (rev 2). Superseded in part
