@@ -257,6 +257,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         data_sources,
         execute_job,
         paths_collide,
+        required_data_paths,
         resolve_data_args,
         used_data_paths,
         validate_produce,
@@ -264,6 +265,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     from punch.job import JobError
     from punch.sizing import (
         SizingError,
+        dataset_shortfall_warnings,
         input_warnings,
         next_hint,
         shortfall,
@@ -446,6 +448,15 @@ def cmd_run(args: argparse.Namespace) -> int:
                 for dataset, path in used_data_paths(job, overrides, choices).items()
             }
             for line in input_warnings(sizing_plan, row_counts):
+                print(line, flush=True)
+        else:
+            # Absent or empty datasets fail the preflight inside execute_job instead.
+            row_counts = {
+                dataset: data_row_count(path)
+                for dataset, path in required_data_paths(job, overrides).items()
+            }
+            existing = {dataset: rows for dataset, rows in row_counts.items() if rows > 0}
+            for line in dataset_shortfall_warnings(job, load, existing):
                 print(line, flush=True)
 
         result = execute_job(

@@ -20,6 +20,7 @@ from punch.load import (
 )
 from punch.sizing import (
     SizingError,
+    dataset_shortfall_warnings,
     input_warnings,
     is_sizable_producer,
     next_hint,
@@ -362,6 +363,27 @@ class RowsForTests(SizingCase):
         bare = load_catalog(self.root).jobs["consumer"]
         self.assertIsNone(written_rows_warning(producer, iterations(1), bare, constant(5, "1m")))
         self.assertIsNone(written_rows_warning(producer, DEFAULT_LOAD, bare, iterations(1)))
+
+    def test_dataset_shortfall_warnings_name_the_dataset_and_the_load(self) -> None:
+        self.assertEqual(
+            dataset_shortfall_warnings(self.target, iterations(120), {"carts": 5, "users": 1}),
+            [
+                '[punch] warning: consumer reads "carts" (5 rows) but its parameters load '
+                "reads up to 120; rows repeat",
+                '[punch] warning: consumer reads "users" (1 row) but its parameters load '
+                "reads up to 120; rows repeat",
+            ],
+        )
+
+    def test_dataset_shortfall_warnings_are_silent_when_enough_or_uncountable(self) -> None:
+        self.assertEqual(dataset_shortfall_warnings(self.target, iterations(5), {"carts": 5}), [])
+        self.assertEqual(dataset_shortfall_warnings(self.target, DEFAULT_LOAD, {"carts": 1}), [])
+        self.write_consumer(sizing={"margin": 0.15})
+        bare = load_catalog(self.root).jobs["consumer"]
+        self.assertEqual(dataset_shortfall_warnings(bare, constant(5, "1m"), {"carts": 1}), [])
+        path = self.root / "two.json"
+        path.write_text(json.dumps({"scenarios": {"a": {}, "b": {}}}), encoding="utf-8")
+        self.assertEqual(dataset_shortfall_warnings(bare, config_load(path), {"carts": 1}), [])
 
 
 class SizingTextTests(SizingCase):

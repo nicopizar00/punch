@@ -187,6 +187,23 @@ def written_rows_warning(
     )
 
 
+def dataset_shortfall_warnings(job: K6Job, load: Load, row_counts: Mapping[str, int]) -> list[str]:
+    """One warning per dataset `job` reads with fewer rows than one run with `load` reads.
+
+    Silent when the load's rows cannot be counted.
+    """
+    try:
+        needed = rows_for(job, load_parameters(load))
+    except (SizingError, LoadError):
+        return []
+    return [
+        f'[punch] warning: {job.name} reads "{dataset}" ({_rows(rows)}) '
+        f"but its {load.name} load reads up to {needed}; rows repeat"
+        for dataset, rows in row_counts.items()
+        if rows < needed
+    ]
+
+
 def _rows(count: int) -> str:
     return f"{count} row" if count == 1 else f"{count} rows"
 

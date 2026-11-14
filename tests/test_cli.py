@@ -233,6 +233,22 @@ class CliTests(unittest.TestCase):
         self.assertIn("DATA_CARTS_CSV=/scripts/data/carts.csv", self.fake_docker_arguments())
         self.assertTrue(self.carts_path.exists())  # non-interactive never deletes
 
+    def test_consumer_warns_before_docker_when_its_load_reads_more_rows(self) -> None:
+        self.carts_path.parent.mkdir(parents=True)
+        self.carts_path.write_text("cartId,productId,sid\nc,p,s\n", encoding="utf-8")
+        config = self.flows / "five.json"
+        config.write_text('{"iterations": 5}', encoding="utf-8")
+        warning = (
+            '[punch] warning: data-consumer reads "carts" (1 row) but its config load '
+            "reads up to 5; rows repeat"
+        )
+        with patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(main(["run", str(self.consumer_path), "--config", str(config)]), 0)
+        self.assertIn(warning, out.getvalue())
+        with patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(main(["run", str(self.consumer_path)]), 0)
+        self.assertNotIn("rows repeat", out.getvalue())
+
     def test_data_override_flag_is_forwarded(self) -> None:
         alt = self.flows / "data" / "alt.csv"
         alt.parent.mkdir(parents=True)
