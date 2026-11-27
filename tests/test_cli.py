@@ -25,6 +25,20 @@ arguments = Path(os.environ["FAKE_DOCKER_ARGS"])
 with arguments.open("a", encoding="utf-8") as file:
     file.write(json.dumps(sys.argv[1:]) + "\\n")
 
+sys.path.insert(0, os.environ["FAKE_DOCKER_SRC"])
+from punch.load import parameters_from_environment, scenario
+
+# A parameters load is proved by the k6 summary; write what a faithful script would.
+pairs = {}
+for index, argument in enumerate(sys.argv):
+    if argument == "-e" and sys.argv[index + 1].startswith("PUNCH_LOAD"):
+        name, _, value = sys.argv[index + 1].partition("=")
+        pairs[name] = value
+if pairs.get("PUNCH_LOAD") == "parameters":
+    parameters = parameters_from_environment(pairs)
+    record = {"punchLoad": {"source": "parameters", "scenario": scenario(parameters)}}
+    Path("summary.json").write_text(json.dumps(record), encoding="utf-8")
+
 sequence_path = Path(os.environ["FAKE_DOCKER_EXIT_SEQUENCE"])
 sequence = json.loads(sequence_path.read_text(encoding="utf-8"))
 exit_code = sequence.pop(0) if sequence else 0
@@ -49,6 +63,9 @@ spec:
   k6:
     script: /scripts/plain-fixture.js
 """
+
+
+SUMMARY_JOB = PLAIN_JOB + "  outputs:\n    summary:\n      path: summary.json\n"
 
 
 class TtyInput(io.StringIO):
@@ -100,6 +117,7 @@ class CliTests(unittest.TestCase):
             "PATH": f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
             "FAKE_DOCKER_ARGS": str(self.args_path),
             "FAKE_DOCKER_EXIT_SEQUENCE": str(self.exit_sequence_path),
+            "FAKE_DOCKER_SRC": str(Path(__file__).resolve().parents[1] / "src"),
         }
         self.module_patch = patch.multiple(
             "punch.__main__", STATE_DIR=self.state_dir, LOGS_DIR=self.logs_dir
@@ -214,6 +232,22 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("DATA_CARTS_CSV=/scripts/data/carts.csv", self.fake_docker_arguments())
         self.assertTrue(self.carts_path.exists())  # non-interactive never deletes
+
+    def test_consumer_warns_before_docker_when_its_load_reads_more_rows(self) -> None:
+        self.carts_path.parent.mkdir(parents=True)
+        self.carts_path.write_text("cartId,productId,sid\nc,p,s\n", encoding="utf-8")
+        config = self.flows / "five.json"
+        config.write_text('{"iterations": 5}', encoding="utf-8")
+        warning = (
+            '[punch] warning: data-consumer reads "carts" (1 row) but its config load '
+            "reads up to 5; rows repeat"
+        )
+        with patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(main(["run", str(self.consumer_path), "--config", str(config)]), 0)
+        self.assertIn(warning, out.getvalue())
+        with patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(main(["run", str(self.consumer_path)]), 0)
+        self.assertNotIn("rows repeat", out.getvalue())
 
     def test_data_override_flag_is_forwarded(self) -> None:
         alt = self.flows / "data" / "alt.csv"
@@ -566,7 +600,8 @@ class CliTests(unittest.TestCase):
     ) -> None:
         self.producer_path.write_text(
             self.producer_path.read_text(encoding="utf-8")
-            + "  sizing:\n    iterationSeconds: 1\n    maxSeconds: 270\n",
+            + "  sizing:\n    iterationSeconds: 1\n    maxSeconds: 270\n"
+            + "  outputs:\n    summary:\n      path: summary.json\n",
             encoding="utf-8",
         )
         consumer = self.consumer_path.read_text(encoding="utf-8")
@@ -574,26 +609,43 @@ class CliTests(unittest.TestCase):
             self.write_config("consumer-default", target_config)
             consumer = consumer.replace(
                 "    script: /scripts/data-consumer.js\n",
-                "    script: /scripts/data-consumer.js\n    config: consumer-default.json\n",
+                "    script: /scripts/data-consumer.js\n    baseline: consumer-default.json\n",
             )
         self.consumer_path.write_text(consumer + target_sizing, encoding="utf-8")
 
     def run_size_for(
-        self, target: str = "data-consumer", config: dict | None = None, **environment: str
+        self,
+        target: str = "data-consumer",
+        config: dict | None = None,
+        extra: list[str] | None = None,
+        **environment: str,
     ):
         os.environ.update({"RUN_ID": "run-1", **environment})
         arguments = ["run", str(self.producer_path), "--size-for", target]
+
         if config is not None:
             arguments += ["--config", str(self.write_config("target-shape", config))]
+        arguments += extra or []
         output = io.StringIO()
         with patch("sys.stdout", output), patch("sys.stderr", output):
             rc = main(arguments)
         return rc, output.getvalue()
 
-    def sized_config(self) -> dict:
-        return json.loads(
-            (self.state_dir / "k6-config-data-producer.json").read_text(encoding="utf-8")
+    def sized_load(self) -> dict[str, str]:
+        """The PUNCH_LOAD variables the one compose run passed."""
+        [call] = self.fake_docker_calls()
+        return dict(
+            argument.split("=", 1) for argument in call if argument.startswith("PUNCH_LOAD")
         )
+
+    def sized_variables(self, iterations: int, vus: int) -> dict[str, str]:
+        return {
+            "PUNCH_LOAD": "parameters",
+            "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+            "PUNCH_LOAD_VUS": str(vus),
+            "PUNCH_LOAD_ITERATIONS": str(iterations),
+            "PUNCH_LOAD_MAX_DURATION": "300s",
+        }
 
     def assertSizingStop(self, rc: int, reason: str) -> None:
         self.assertEqual(rc, 1)
@@ -613,10 +665,10 @@ class CliTests(unittest.TestCase):
         )
         self.assertEqual(self.evidence()["results"][0]["config"], "flows/five.json")
 
-    def test_job_config_is_the_default(self) -> None:
+    def test_baseline_flag_selects_the_job_baseline(self) -> None:
         config = self.write_config("default", self.iterations(5))
-        self.job_path.write_text(PLAIN_JOB + "    config: flows/default.json\n", encoding="utf-8")
-        self.assertEqual(main(["run", str(self.job_path)]), 0)
+        self.job_path.write_text(PLAIN_JOB + "    baseline: flows/default.json\n", encoding="utf-8")
+        self.assertEqual(main(["run", str(self.job_path), "--baseline"]), 0)
         [call] = self.fake_docker_calls()
         self.assertIn(f"{config.resolve()}:/punch/k6-config.json:ro", call)
         self.assertEqual(call[-2:], ["--config", "/punch/k6-config.json"])
@@ -635,25 +687,70 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(main(["run", str(self.job_path), "--config", str(path)]), 1)
         self.assertEqual(self.compose_run_count(), 0)
 
-    def test_size_for_writes_a_sized_producer_config(self) -> None:
+    def test_quick_reaches_compose_as_parameters(self) -> None:
+        self.job_path.write_text(SUMMARY_JOB, encoding="utf-8")
+        self.assertEqual(main(["run", str(self.job_path), "--quick"]), 0)
+        [call] = self.fake_docker_calls()
+        self.assertIn("PUNCH_LOAD=parameters", call)
+        self.assertIn("PUNCH_LOAD_ITERATIONS=5", call)
+        load = self.evidence()["results"][0]["load"]
+        self.assertEqual((load["name"], load["source"]), ("quick", "parameters"))
+
+    def test_bare_run_is_the_default_load(self) -> None:
+        self.assertEqual(main(["run", str(self.job_path)]), 0)
+        result = self.evidence()["results"][0]
+        self.assertEqual(result["load"]["name"], "default")
+        self.assertNotIn("config", result)
+
+    def test_bundled_fixture_with_quick_fails_before_docker(self) -> None:
+        with patch("sys.stderr", io.StringIO()):
+            rc = main(["run", str(self.job_path), "--quick"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.compose_run_count(), 0)
+        self.assertIn("outputs.summary", self.evidence()["results"][0]["failure"])
+
+    def test_size_for_reads_the_target_load_from_flags(self) -> None:
+        self.make_sizable()
+        os.environ.update({"RUN_ID": "run-1", "FAKE_DOCKER_STDOUT": "[DATA carts] c,p,s"})
+        arguments = ["run", str(self.producer_path), "--size-for", "data-consumer"]
+        arguments += ["--executor", "shared-iterations", "--iterations", "4", "--vus", "2"]
+        with patch("sys.stdout", io.StringIO()):
+            self.assertEqual(main(arguments), 0)
+        self.assertEqual(self.sized_load(), self.sized_variables(5, 1))
+        result = self.evidence()["results"][0]
+        self.assertEqual(result["sizing"]["targetLoad"]["name"], "parameters")
+        self.assertEqual(result["sizing"]["rowsNeeded"], 4)
+        self.assertEqual(result["load"]["name"], "parameters")
+
+    def test_stray_value_flag_fails_before_docker(self) -> None:
+        arguments = ["run", str(self.job_path), "--executor", "constant-vus"]
+        arguments += ["--duration", "1m", "--rate", "2"]
+        with patch("sys.stderr", io.StringIO()):
+            self.assertEqual(main(arguments), 1)
+        self.assertEqual(self.compose_run_count(), 0)
+        self.assertIn("--rate", self.evidence()["results"][0]["failure"])
+
+    def test_size_for_runs_the_producer_as_sized_parameters(self) -> None:
         self.make_sizable()
         rows = "|".join(f"[DATA carts] c{index},p,s" for index in range(5))
         rc, text = self.run_size_for(config=self.iterations(4, vus=2), FAKE_DOCKER_STDOUT=rows)
         self.assertEqual(rc, 0)
-        [call] = self.fake_docker_calls()
-        sized = self.state_dir / "k6-config-data-producer.json"
-        self.assertIn(f"{sized.resolve()}:/punch/k6-config.json:ro", call)
-        self.assertEqual(self.sized_config(), {"vus": 1, "iterations": 5})
+        self.assertEqual(self.sized_load(), self.sized_variables(5, 1))
+        self.assertFalse((self.state_dir / "k6-config-data-producer.json").exists())
         self.assertEqual(len(self.carts_path.read_text(encoding="utf-8").splitlines()), 6)
         result = self.evidence()["results"][0]
-        self.assertEqual(result["config"], str(sized.resolve()))
+        self.assertNotIn("config", result)
         self.assertEqual(
             result["sizing"],
             {
                 "target": "data-consumer",
                 "datasets": ["carts"],
-                "shape": {"executor": "shared-iterations", "vus": 2, "iterations": 4},
-                "preset": "target-shape",
+                "targetLoad": {
+                    "name": "config",
+                    "source": "config",
+                    "summary": "config target-shape.json: shared-iterations: "
+                    "4 iterations shared by 2 VUs (max 10m)",
+                },
                 "rowsNeeded": 4,
                 "margin": 0.15,
                 "producerIterations": 5,
@@ -662,26 +759,31 @@ class CliTests(unittest.TestCase):
                 "short": False,
             },
         )
-        self.assertIn("[punch] sizing data-producer for data-consumer (target-shape)", text)
         self.assertIn(
-            "[punch] carts ready (5 rows); run data-consumer next with target-shape.", text
+            "[punch] sizing data-producer for data-consumer "
+            "(config target-shape.json: shared-iterations: 4 iterations shared by 2 VUs "
+            "(max 10m))",
+            text,
         )
+        self.assertIn("[punch] carts ready (5 rows); run data-consumer next with --config ", text)
 
-    def test_size_for_defaults_to_the_target_config(self) -> None:
+    def test_size_for_baseline_reads_the_target_baseline(self) -> None:
         self.make_sizable(target_config=self.iterations(8))
-        rc, text = self.run_size_for(FAKE_DOCKER_STDOUT="[DATA carts] c,p,s")
+        rc, text = self.run_size_for(extra=["--baseline"], FAKE_DOCKER_STDOUT="[DATA carts] c,p,s")
         self.assertEqual(rc, 0)
-        self.assertEqual(self.sized_config(), {"vus": 1, "iterations": 10})
-        self.assertIn("[punch] sizing data-producer for data-consumer (consumer-default)", text)
+        self.assertEqual(self.sized_load(), self.sized_variables(10, 1))
+        self.assertIn(
+            "[punch] sizing data-producer for data-consumer (baseline consumer-default.json", text
+        )
 
     def test_size_for_without_any_config_sizes_one_iteration(self) -> None:
         self.make_sizable()
         rc, text = self.run_size_for(FAKE_DOCKER_STDOUT="[DATA carts] c,p,s")
         self.assertEqual(rc, 0)
-        self.assertEqual(self.sized_config(), {"vus": 1, "iterations": 2})
+        self.assertEqual(self.sized_load(), self.sized_variables(2, 1))
         self.assertIn(
             "[punch] sizing data-producer for data-consumer "
-            "(shared-iterations vus=1 iterations=1)",
+            "(default: per-vu-iterations: 1 iteration on each of 1 VU (max 10m))",
             text,
         )
 
@@ -698,7 +800,7 @@ class CliTests(unittest.TestCase):
         }
         rc, text = self.run_size_for(config=constant, FAKE_DOCKER_STDOUT="[DATA carts] c,p,s")
         self.assertEqual(rc, 0)
-        self.assertEqual(self.sized_config(), {"vus": 4, "iterations": 863})
+        self.assertEqual(self.sized_load(), self.sized_variables(863, 4))
         self.assertIn("  producer VUS  : 4  (~216s of 270s budget)", text)
         self.assertIn('[punch] warning: "carts" has 1 row; data-consumer needs 750', text)
         sizing = self.evidence()["results"][0]["sizing"]
@@ -739,8 +841,8 @@ class CliTests(unittest.TestCase):
 
     def test_size_for_non_estimable_shape_fails_before_docker(self) -> None:
         self.make_sizable()
-        rc, _ = self.run_size_for(config={"stages": [{"duration": "1m", "target": 5}]})
-        self.assertSizingStop(rc, "stages are not estimable")
+        rc, _ = self.run_size_for(config={"scenarios": {"a": {}, "b": {}}})
+        self.assertSizingStop(rc, "a load takes exactly one scenario, got 2 scenarios")
 
     def test_size_for_is_rejected_with_all(self) -> None:
         self.assertEqual(main(["run", "all", "--size-for", "data-consumer"]), 1)
@@ -761,6 +863,7 @@ class CliTests(unittest.TestCase):
         path = self.flows / "no-data.yaml"
         path.write_text(
             PLAIN_JOB.replace("name: plain-fixture", "name: no-data")
+            + "  outputs:\n    summary:\n      path: summary.json\n"
             + "  sizing:\n    iterationSeconds: 1\n    maxSeconds: 270\n",
             encoding="utf-8",
         )

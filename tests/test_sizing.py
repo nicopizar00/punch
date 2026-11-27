@@ -10,43 +10,46 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from punch.catalog import load_catalog
+from punch.load import (
+    DEFAULT_LOAD,
+    config_load,
+    parameters_load,
+    parse_duration,
+    parse_parameters,
+    scenario,
+)
 from punch.sizing import (
     SizingError,
+    dataset_shortfall_warnings,
     input_warnings,
     is_sizable_producer,
     next_hint,
-    parse_duration,
+    rows_for,
     rows_needed,
     shortfall,
     size_producer,
     sizing_evidence,
     sizing_pairs,
     summary_lines,
-    target_shape,
-    write_producer_config,
+    written_rows_warning,
 )
 
 PRODUCER_SIZING = {"iterationSeconds": 1, "maxSeconds": 270}
 TARGET_SIZING = {"iterationSeconds": 2, "margin": 0.15}
 
 
-def iterations(count: int, vus: int = 1) -> dict:
-    return {
-        "scenarios": {
-            "default": {
-                "executor": "shared-iterations",
-                "vus": vus,
-                "iterations": count,
-                "maxDuration": "5m",
-            }
-        }
-    }
+def iterations(count: int, vus: int = 1):
+    return parameters_load(
+        parse_parameters(
+            "shared-iterations", {"vus": str(vus), "iterations": str(count), "maxDuration": "5m"}
+        )
+    )
 
 
-def constant(vus: int, duration: str) -> dict:
-    return {
-        "scenarios": {"default": {"executor": "constant-vus", "vus": vus, "duration": duration}}
-    }
+def constant(vus: int, duration: str):
+    return parameters_load(
+        parse_parameters("constant-vus", {"vus": str(vus), "duration": duration})
+    )
 
 
 def job_yaml(
@@ -56,6 +59,7 @@ def job_yaml(
     requires: list[str] | None = None,
     sizing: dict | None = None,
     config: str | None = None,
+    summary: bool = True,
 ) -> str:
     lines = [
         "apiVersion: punch/v1",
@@ -71,7 +75,9 @@ def job_yaml(
         f"    script: /scripts/{name}.js",
     ]
     if config is not None:
-        lines.append(f"    config: {config}")
+        lines.append(f"    baseline: {config}")
+    if summary:
+        lines += ["  outputs:", "    summary:", "      path: summary.json"]
     lines += ["  data:", "    directory: data", "    mountedAt: /scripts/data"]
     if produces:
         lines.append("    produces:")
@@ -110,9 +116,20 @@ class SizingCase(unittest.TestCase):
         return f"{name}.json"
 
     def write_producer(
-        self, *, sizing=PRODUCER_SIZING, targets=("consumer",), config: str | None = None
+        self,
+        *,
+        sizing=PRODUCER_SIZING,
+        targets=("consumer",),
+        config: str | None = None,
+        summary: bool = True,
     ) -> None:
-        self.write("producer", produces={"carts": list(targets)}, sizing=sizing, config=config)
+        self.write(
+            "producer",
+            produces={"carts": list(targets)},
+            sizing=sizing,
+            config=config,
+            summary=summary,
+        )
 
     def write_consumer(self, *, sizing=TARGET_SIZING, name="consumer") -> None:
         self.write(name, requires=["carts"], sizing=sizing)
@@ -145,90 +162,26 @@ class ParseDurationTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 parse_duration(text)
 
-
-class TargetShapeTests(unittest.TestCase):
-    def test_single_scenario_executors(self) -> None:
-        self.assertEqual(
-            target_shape(iterations(5, vus=2)),
-            {"executor": "shared-iterations", "vus": 2, "iterations": 5},
-        )
-        self.assertEqual(
-            target_shape(constant(5, "5m")),
-            {"executor": "constant-vus", "vus": 5, "duration": "5m"},
-        )
-        per_vu = {"scenarios": {"s": {"executor": "per-vu-iterations", "vus": 2, "iterations": 3}}}
-        self.assertEqual(
-            target_shape(per_vu), {"executor": "per-vu-iterations", "vus": 2, "iterations": 3}
-        )
-
-    def test_scenario_defaults_are_k6_defaults(self) -> None:
-        self.assertEqual(
-            target_shape({"scenarios": {"s": {"executor": "shared-iterations"}}}),
-            {"executor": "shared-iterations", "vus": 1, "iterations": 1},
-        )
-
-    def test_top_level_shortcuts_follow_k6_rules(self) -> None:
-        cases = [
-            ({"iterations": 5}, {"executor": "shared-iterations", "vus": 1, "iterations": 5}),
-            (
-                {"vus": 2, "iterations": 5, "duration": "1m"},
-                {"executor": "shared-iterations", "vus": 2, "iterations": 5},
-            ),
-            (
-                {"vus": 5, "duration": "5m"},
-                {"executor": "constant-vus", "vus": 5, "duration": "5m"},
-            ),
-            ({}, {"executor": "shared-iterations", "vus": 1, "iterations": 1}),
-            # k6 ignores vus without iterations or duration: one iteration, one VU.
-            (
-                {"vus": 3, "thresholds": {}},
-                {"executor": "shared-iterations", "vus": 1, "iterations": 1},
-            ),
-        ]
-        for config, shape in cases:
-            with self.subTest(config=config):
-                self.assertEqual(target_shape(config), shape)
-
-    def test_not_estimable_configs(self) -> None:
-        cases = {
-            "config declares 2 scenarios; sizing needs exactly one": {
-                "scenarios": {
-                    "a": {"executor": "shared-iterations"},
-                    "b": {"executor": "shared-iterations"},
-                },
-            },
-            "config declares 0 scenarios; sizing needs exactly one": {"scenarios": {}},
-            "config scenario a must be an object": {"scenarios": {"a": 1}},
-            'executor "ramping-vus" is not estimable': {
-                "scenarios": {"a": {"executor": "ramping-vus", "stages": []}},
-            },
-            "executor null is not estimable": {"scenarios": {"a": {"vus": 1}}},
-            "stages are not estimable": {"stages": [{"duration": "1m", "target": 5}]},
-            "invalid iterations 0": {"iterations": 0},
-            'invalid iterations "5"': {"iterations": "5"},
-            "invalid vus true": {"vus": True, "iterations": 5},
-            'invalid duration "5"': {"duration": "5"},
-            "invalid duration null": {"scenarios": {"a": {"executor": "constant-vus", "vus": 1}}},
-        }
-        for message, config in cases.items():
-            with self.subTest(message=message), self.assertRaisesRegex(SizingError, message):
-                target_shape(config)
+    def test_zero_only_when_allowed(self) -> None:
+        self.assertEqual(parse_duration("0s", allow_zero=True), 0)
+        self.assertEqual(parse_duration("0m0s", allow_zero=True), 0)
+        with self.assertRaises(ValueError):
+            parse_duration("0x", allow_zero=True)
 
 
 class SizingMathTests(SizingCase):
     def test_iterations_shape_is_rows_needed(self) -> None:
         plan = self.size(iterations(50))
         self.assertEqual(plan.datasets, ("carts",))
-        self.assertEqual(
-            dict(plan.shape), {"executor": "shared-iterations", "vus": 1, "iterations": 50}
-        )
         self.assertEqual((plan.rows_needed, plan.iterations, plan.vus), (50, 58, 1))
         self.assertEqual(plan.margin, 0.15)
         self.assertEqual(plan.estimated_seconds, 58.0)
 
     def test_per_vu_iterations_multiply(self) -> None:
-        config = {"scenarios": {"s": {"executor": "per-vu-iterations", "vus": 2, "iterations": 3}}}
-        self.assertEqual(self.size(config).rows_needed, 6)
+        load = parameters_load(
+            parse_parameters("per-vu-iterations", {"vus": "2", "iterations": "3"})
+        )
+        self.assertEqual(self.size(load).rows_needed, 6)
 
     def test_duration_shape_uses_target_pace(self) -> None:
         plan = self.size(constant(5, "5m"))
@@ -253,18 +206,26 @@ class SizingMathTests(SizingCase):
         self.assertNotEstimable("consumer declares no sizing.iterationSeconds", constant(5, "5m"))
         self.assertEqual(self.size(iterations(5)).rows_needed, 5)
 
-    def test_invalid_configs_are_reasons_not_crashes(self) -> None:
-        self.assertNotEstimable("invalid iterations 0", iterations(0))
-        self.assertNotEstimable('invalid vus "x"', constant("x", "5m"))
-        self.assertNotEstimable('invalid duration "5"', constant(5, "5"))
+    def test_unreadable_config_load_is_a_reason_not_a_crash(self) -> None:
+        path = self.root / "two.json"
+        path.write_text(json.dumps({"scenarios": {"a": {}, "b": {}}}), encoding="utf-8")
+        self.assertNotEstimable("exactly one scenario", config_load(path))
 
     def test_rows_needed_ignores_unrelated_options(self) -> None:
         target = load_catalog(self.root).jobs["consumer"]
-        config = {**iterations(7), "thresholds": {"checks": ["rate>0.9"]}, "tags": {"x": "y"}}
-        self.assertEqual(rows_needed(target, config), 7)
+        config = {
+            "scenarios": {"s": {"executor": "shared-iterations", "iterations": 7}},
+            "thresholds": {"checks": ["rate>0.9"]},
+            "tags": {"x": "y"},
+        }
+        path = self.write_config("with-options", config)
+        self.assertEqual(rows_needed(target, config_load(self.root / path)), 7)
 
-    def test_preset_is_carried(self) -> None:
-        self.assertEqual(self.size(iterations(5), preset="5-iterations").preset, "5-iterations")
+    def test_default_load_needs_one_row(self) -> None:
+        self.assertEqual(self.size(DEFAULT_LOAD).rows_needed, 1)
+
+    def test_target_load_is_carried(self) -> None:
+        self.assertEqual(self.size(iterations(5)).target_load.name, "parameters")
 
 
 class SizingEligibilityTests(SizingCase):
@@ -275,8 +236,8 @@ class SizingEligibilityTests(SizingCase):
             with self.subTest(sizing=str(sizing)):
                 self.write_producer(sizing=sizing)
                 self.assertNotEstimable(
-                    "producer is not a sizable producer: needs sizing.iterationSeconds "
-                    "and sizing.maxSeconds",
+                    "producer is not a sizable producer: needs sizing.iterationSeconds, "
+                    "sizing.maxSeconds, and outputs.summary",
                     iterations(5),
                 )
 
@@ -297,86 +258,153 @@ class SizingEligibilityTests(SizingCase):
         catalog = load_catalog(self.root)
         self.assertEqual(sizing_pairs(catalog.jobs["producer"], catalog), ())
 
+    def test_producer_without_a_summary_is_not_sizable(self) -> None:
+        # A sized producer is a load-parameters run, which needs outputs.summary.
+        self.write_producer(summary=False)
+        catalog = load_catalog(self.root)
+        self.assertFalse(is_sizable_producer(catalog.jobs["producer"]))
+        self.assertEqual(sizing_pairs(catalog.jobs["producer"], catalog), ())
 
-class ProducerConfigTests(SizingCase):
-    def test_without_producer_config_uses_shortcuts(self) -> None:
-        self.assertEqual(self.size(iterations(50)).config, {"vus": 1, "iterations": 58})
 
-    def test_scenario_keeps_its_name_options_and_max_duration(self) -> None:
-        base = {
-            "scenarios": {
-                "browser_cart": {
-                    "executor": "constant-vus",
-                    "vus": 9,
-                    "duration": "5m",
-                    "maxDuration": "4m",
-                    "options": {"browser": {"type": "chromium"}},
-                    "tags": {"kind": "ui"},
-                }
-            },
-            "thresholds": {"checks": ["rate>0.95"]},
-        }
-        self.write_producer(config=self.write_config("producer-config", base))
+class RowsForTests(SizingCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_consumer(sizing={"iterationSeconds": 1.1, "margin": 0.15})
+        self.target = load_catalog(self.root).jobs["consumer"]
+
+    def test_rows_per_executor(self) -> None:
+        cases = [
+            (parse_parameters("shared-iterations", {"iterations": "7"}), 7),
+            (parse_parameters("per-vu-iterations", {"vus": "2", "iterations": "10"}), 20),
+            (parse_parameters("constant-vus", {"vus": "5", "duration": "1m"}), 273),
+            (
+                parse_parameters("ramping-vus", {"startVUs": "0", "stages": "30s:5,2m:5,30s:0"}),
+                682,
+            ),
+            (
+                parse_parameters(
+                    "constant-arrival-rate",
+                    {"rate": "1", "duration": "2m", "preAllocatedVUs": "2"},
+                ),
+                120,
+            ),
+            (
+                parse_parameters(
+                    "ramping-arrival-rate", {"stages": "1m:10", "preAllocatedVUs": "5"}
+                ),
+                300,
+            ),
+        ]
+        for parameters, rows in cases:
+            with self.subTest(executor=parameters.executor):
+                self.assertEqual(rows_for(self.target, parameters), rows)
+
+    def test_zero_length_stage_adds_no_rows(self) -> None:
+        # startVUs defaults to 1: the 0s stage jumps to 5 with no area; 5 × 30 / 1.1 = 137
+        ramping = parse_parameters("ramping-vus", {"stages": "0s:5,30s:5"})
+        self.assertEqual(rows_for(self.target, ramping), 137)
+        arrival = parse_parameters(
+            "ramping-arrival-rate", {"stages": "0s:10,1m:10", "preAllocatedVUs": "5"}
+        )
+        self.assertEqual(rows_for(self.target, arrival), 600)
+        only_zero = parse_parameters("ramping-vus", {"stages": "0s:5"})
+        self.assertEqual(rows_for(self.target, only_zero), 0)
+
+    def test_duration_loads_need_iteration_seconds(self) -> None:
+        self.write_consumer(sizing={"margin": 0.15})
+        target = load_catalog(self.root).jobs["consumer"]
+        for parameters in (
+            parse_parameters("constant-vus", {"vus": "5", "duration": "1m"}),
+            parse_parameters("ramping-vus", {"stages": "1m:5"}),
+        ):
+            with self.subTest(executor=parameters.executor):
+                with self.assertRaisesRegex(SizingError, "sizing.iterationSeconds"):
+                    rows_for(target, parameters)
+        arrival = parse_parameters(
+            "constant-arrival-rate", {"rate": "1", "duration": "2m", "preAllocatedVUs": "2"}
+        )
+        self.assertEqual(rows_for(target, arrival), 120)
+
+    def test_sized_producer_runs_shared_iterations_with_max_seconds_plus_30(self) -> None:
+        self.write_producer(sizing={"iterationSeconds": 1, "maxSeconds": 270})
+        arrival = parse_parameters(
+            "constant-arrival-rate", {"rate": "1", "duration": "2m", "preAllocatedVUs": "2"}
+        )
+        plan = self.size(parameters_load(arrival))
+        self.assertEqual((plan.rows_needed, plan.iterations), (120, 138))
         self.assertEqual(
-            self.size(iterations(5)).config,
+            scenario(plan.parameters),
             {
-                "scenarios": {
-                    "browser_cart": {
-                        "maxDuration": "4m",
-                        "options": {"browser": {"type": "chromium"}},
-                        "tags": {"kind": "ui"},
-                        "executor": "shared-iterations",
-                        "vus": 1,
-                        "iterations": 6,
-                    }
-                },
-                "thresholds": {"checks": ["rate>0.95"]},
+                "executor": "shared-iterations",
+                "vus": plan.vus,
+                "iterations": 138,
+                "maxDuration": "300s",
             },
         )
+        self.assertEqual(plan.load.source, "parameters")
 
-    def test_shortcut_base_drops_its_shape(self) -> None:
-        base = {"vus": 9, "duration": "5m", "stages": [], "tags": {"suite": "x"}}
-        self.write_producer(config=self.write_config("producer-config", base))
+    def test_written_rows_warning_names_both_counts(self) -> None:
+        catalog = load_catalog(self.root)
+        producer = catalog.jobs["producer"]
+        written = iterations(10)
+        warning = written_rows_warning(producer, written, self.target, iterations(120))
         self.assertEqual(
-            self.size(iterations(5)).config, {"tags": {"suite": "x"}, "vus": 1, "iterations": 6}
+            warning,
+            "[punch] warning: producer (parameters) writes 10 rows "
+            "but consumer (parameters) reads 120 rows",
         )
 
-    def test_multi_scenario_producer_config_is_not_sizable(self) -> None:
-        base = {
-            "scenarios": {
-                "a": {"executor": "shared-iterations"},
-                "b": {"executor": "shared-iterations"},
-            }
-        }
-        self.write_producer(config=self.write_config("producer-config", base))
-        self.assertNotEstimable(
-            "producer config declares 2 scenarios; sizing needs exactly one", iterations(5)
+    def test_written_rows_warning_is_silent_when_enough_or_uncountable(self) -> None:
+        producer = load_catalog(self.root).jobs["producer"]
+        self.assertIsNone(
+            written_rows_warning(producer, iterations(120), self.target, iterations(120))
+        )
+        self.write_consumer(sizing={"margin": 0.15})
+        bare = load_catalog(self.root).jobs["consumer"]
+        self.assertIsNone(written_rows_warning(producer, iterations(1), bare, constant(5, "1m")))
+        self.assertIsNone(written_rows_warning(producer, DEFAULT_LOAD, bare, iterations(1)))
+
+    def test_dataset_shortfall_warnings_name_the_dataset_and_the_load(self) -> None:
+        self.assertEqual(
+            dataset_shortfall_warnings(self.target, iterations(120), {"carts": 5, "users": 1}),
+            [
+                '[punch] warning: consumer reads "carts" (5 rows) but its parameters load '
+                "reads up to 120; rows repeat",
+                '[punch] warning: consumer reads "users" (1 row) but its parameters load '
+                "reads up to 120; rows repeat",
+            ],
         )
 
-    def test_write_producer_config(self) -> None:
-        plan = self.size(iterations(5))
-        path = write_producer_config(plan, self.root / "state")
-        self.assertEqual(path, self.root / "state" / "k6-config-producer.json")
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"vus": 1, "iterations": 6})
+    def test_dataset_shortfall_warnings_are_silent_when_enough_or_uncountable(self) -> None:
+        self.assertEqual(dataset_shortfall_warnings(self.target, iterations(5), {"carts": 5}), [])
+        self.assertEqual(dataset_shortfall_warnings(self.target, DEFAULT_LOAD, {"carts": 1}), [])
+        self.write_consumer(sizing={"margin": 0.15})
+        bare = load_catalog(self.root).jobs["consumer"]
+        self.assertEqual(dataset_shortfall_warnings(bare, constant(5, "1m"), {"carts": 1}), [])
+        path = self.root / "two.json"
+        path.write_text(json.dumps({"scenarios": {"a": {}, "b": {}}}), encoding="utf-8")
+        self.assertEqual(dataset_shortfall_warnings(bare, config_load(path), {"carts": 1}), [])
 
 
 class SizingTextTests(SizingCase):
-    def test_summary_lines_with_preset(self) -> None:
-        plan = self.size(iterations(5), preset="5-iterations")
+    def test_summary_lines_name_the_target_load(self) -> None:
+        plan = self.size(iterations(5))
+        load = "parameters: shared-iterations: 5 iterations shared by 1 VU (max 5m)"
         self.assertEqual(
             summary_lines(plan),
             [
-                "[punch] sizing producer for consumer (5-iterations)",
-                "  rows needed   : 5  (shared-iterations vus=1 iterations=5)",
+                f"[punch] sizing producer for consumer ({load})",
+                f"  rows needed   : 5  ({load})",
                 "  margin 15%   : 6 producer iterations",
                 "  producer VUS  : 1  (~6s of 270s budget)",
             ],
         )
 
-    def test_summary_lines_without_preset_show_the_shape(self) -> None:
+    def test_summary_lines_for_a_duration_load(self) -> None:
         lines = summary_lines(self.size(constant(5, "5m")))
         self.assertEqual(
-            lines[0], "[punch] sizing producer for consumer (constant-vus vus=5 duration=5m)"
+            lines[0],
+            "[punch] sizing producer for consumer " "(parameters: constant-vus: 5 VUs for 5m)",
         )
         self.assertEqual(lines[3], "  producer VUS  : 4  (~216s of 270s budget)")
 
@@ -417,23 +445,27 @@ class SizingTextTests(SizingCase):
 
     def test_next_hint_names_target_and_shape(self) -> None:
         self.assertEqual(
-            next_hint(self.size(iterations(5), preset="5-iterations"), {"carts": 6}),
-            "[punch] carts ready (6 rows); run consumer next with 5-iterations.",
+            next_hint(self.size(iterations(5)), {"carts": 6}),
+            "[punch] carts ready (6 rows); run consumer next with "
+            "--executor shared-iterations --vus 1 --iterations 5 --max-duration 5m.",
         )
         self.assertEqual(
-            next_hint(self.size(iterations(5)), {"carts": 1}),
-            "[punch] carts ready (1 row); run consumer next with shared-iterations vus=1 iterations=5.",
+            next_hint(self.size(DEFAULT_LOAD), {"carts": 1}),
+            "[punch] carts ready (1 row); run consumer next with the default load.",
         )
 
     def test_sizing_evidence(self) -> None:
-        plan = self.size(iterations(5), preset="5-iterations")
+        plan = self.size(iterations(5))
         self.assertEqual(
             sizing_evidence(plan, {"carts": 4}),
             {
                 "target": "consumer",
                 "datasets": ["carts"],
-                "shape": {"executor": "shared-iterations", "vus": 1, "iterations": 5},
-                "preset": "5-iterations",
+                "targetLoad": {
+                    "name": "parameters",
+                    "source": "parameters",
+                    "summary": "parameters: shared-iterations: 5 iterations shared by 1 VU (max 5m)",
+                },
                 "rowsNeeded": 5,
                 "margin": 0.15,
                 "producerIterations": 6,

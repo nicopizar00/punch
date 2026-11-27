@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -31,7 +32,30 @@ from punch.execution import (
     print_metrics,
     used_data_paths,
 )
-from punch.job import JobError, K6Job, load_job, read_k6_config
+from punch.job import JobError, K6Job, load_job
+from punch.load import (
+    DEFAULT_LOAD,
+    EXECUTOR_KEYS,
+    EXECUTORS,
+    K6_DEFAULTS,
+    NAMED_LOADS,
+    QUICK_LOAD,
+    REQUIRED_KEYS,
+    VALUES,
+    Load,
+    LoadError,
+    Parameters,
+    baseline_load,
+    config_load,
+    describe,
+    discover_presets,
+    load_parameters,
+    load_summary,
+    named_load,
+    parameters_load,
+    parse_parameters,
+    parse_value,
+)
 from punch.sizing import (
     SizingError,
     SizingPlan,
@@ -41,11 +65,10 @@ from punch.sizing import (
     size_producer,
     sizing_pairs,
     summary_lines,
-    write_producer_config,
 )
 from punch.workflow import (
     AUTO,
-    Load,
+    StepLoad,
     WorkflowPlan,
     data_label,
     first_jobs,
@@ -61,12 +84,6 @@ DEFAULT_STATE_DIR = Path(__file__).resolve().parents[2] / "reports" / "state"
 
 def discover_jobs(jobs_dir: Path) -> List[Path]:
     return sorted(jobs_dir.glob("*.yaml"))
-
-
-def discover_options(options_dir: Path) -> List[Path]:
-    if not options_dir.is_dir():
-        return []
-    return sorted(options_dir.glob("*.json"))
 
 
 def _prompt(question: str, default: Optional[str] = None) -> str:
@@ -229,61 +246,203 @@ def _choose_base_url(job: K6Job) -> Optional[str]:
     return current or None
 
 
-def _default_config_entry(job: K6Job) -> str:
-    if job.k6_config is None:
-        return "Job default (script options)"
-    return f"Job default ({job.k6_config.stem})"
+EXECUTOR_LABELS = {
+    "shared-iterations": "Fixed iterations, shared by all VUs",
+    "per-vu-iterations": "Fixed iterations per VU",
+    "constant-vus": "Constant VUs for a duration",
+    "ramping-vus": "Ramping VUs through stages",
+    "constant-arrival-rate": "Constant arrival rate",
+    "ramping-arrival-rate": "Ramping arrival rate through stages",
+}
+
+_VALUE_BY_KEY = {value.key: value for value in VALUES}
+_VALUE_HINTS = {"count": "whole number", "duration": "such as 30s or 1m", "stages": "stages"}
+_SAVE_NAME = re.compile(r"[a-z0-9-]+")
+NO_SUMMARY = "a parameters load needs outputs.summary so the run can prove the script applied it"
 
 
-def _choose_options(
-    job: K6Job, options_dir: Path, title: str = "Load an options preset:"
-) -> Optional[Path]:
-    """A preset to pass as `k6 run --config`; None keeps the job's spec.k6.config."""
-    paths = discover_options(options_dir)
-    if not paths:
-        return None
-    entries = [_default_config_entry(job)] + [path.stem for path in paths]
-    choice = _select(entries, title)
-    if choice == 0:
-        return None
-    path = paths[choice - 1]
+def _value_text(value) -> str:
+    if isinstance(value, tuple):
+        return ",".join(f"{duration}:{target}" for duration, target in value)
+    return str(value)
+
+
+def _baseline_values(job: K6Job, executor: str) -> dict:
+    """The baseline's values, when the baseline uses `executor`; else none."""
+    if job.k6_baseline is None:
+        return {}
     try:
-        read_k6_config(path)
-    except JobError as error:
-        print(f"[punch] {error}; using the job default.", file=sys.stderr)
-        return None
-    return path
+        parameters = load_parameters(baseline_load(job))
+    except LoadError:
+        return {}
+    return dict(parameters.values) if parameters.executor == executor else {}
 
 
-def _choose_target_preset(job: K6Job, target: str, catalog, paths: List[Path]) -> SizingPlan:
-    entries: List[str] = []
-    plans: List[Optional[SizingPlan]] = []
-    for path in paths:
-        try:
-            plan = size_producer(job, target, catalog, read_k6_config(path), preset=path.stem)
-        except (SizingError, JobError) as error:
-            entries.append(f"{path.stem}  (not estimable: {error})")
-            plans.append(None)
-        else:
-            entries.append(path.stem)
-            plans.append(plan)
-    # The cursor starts on the target's own default config when it is a preset.
-    target_config = catalog.jobs[target].k6_config
-    cursor = next((index for index, path in enumerate(paths) if path.resolve() == target_config), 0)
+def _ask_stages(required: bool, baseline: Optional[str]) -> Optional[str]:
+    pairs: List[str] = []
     while True:
-        cursor = _select(entries, f"Load options for {target}:", cursor_index=cursor)
-        plan = plans[cursor]
-        if plan is not None:
-            return plan
+        hint = f" [Enter keeps {baseline}]" if baseline and not pairs else ""
+        answer = _prompt(f"  stage {len(pairs) + 1} <duration>:<target>, empty to finish{hint}")
+        if not answer:
+            if pairs:
+                return ",".join(pairs)
+            if baseline:
+                return baseline
+            if required:
+                print("[punch] at least one stage is required", file=sys.stderr)
+                continue
+            return None
+        try:
+            parse_value("stages", answer)
+        except LoadError as error:
+            print(f"[punch] {error}", file=sys.stderr)
+            continue
+        pairs.append(answer)
+
+
+def _ask_value(key: str, required: bool, baseline: Optional[str]) -> Optional[str]:
+    """The text for one value; None leaves it unset (k6's default applies)."""
+    value = _VALUE_BY_KEY[key]
+    if value.kind == "stages":
+        return _ask_stages(required, baseline)
+    shown = baseline if baseline is not None else K6_DEFAULTS.get(key)
+    suffix = f" [{shown}]" if shown is not None else " (required)" if required else ""
+    while True:
+        answer = _prompt(f"  {key}, {_VALUE_HINTS[value.kind]}{suffix}")
+        if not answer:
+            if baseline is not None:
+                return baseline
+            if required:
+                print(f"[punch] {value.flag} is required", file=sys.stderr)
+                continue
+            return None
+        try:
+            parse_value(key, answer)
+        except LoadError as error:
+            print(f"[punch] {error}", file=sys.stderr)
+            continue
+        return answer
+
+
+def _build_parameters(job: K6Job) -> Parameters:
+    entries = [f"{EXECUTOR_LABELS[name]:<42}({name})" for name in EXECUTORS]
+    executor = EXECUTORS[_select(entries, "Executor:")]
+    baseline = {key: _value_text(value) for key, value in _baseline_values(job, executor).items()}
+    raw: dict = {}
+    for key in EXECUTOR_KEYS[executor]:
+        text = _ask_value(key, key in REQUIRED_KEYS[executor], baseline.get(key))
+        if text is not None:
+            raw[key] = text
+    while True:
+        try:
+            return parse_parameters(executor, raw)
+        except LoadError as error:
+            print(f"[punch] {error}", file=sys.stderr)
+            if "maxVUs" not in raw:
+                raise
+            text = _ask_value("maxVUs", False, None)
+            if text is None:
+                del raw["maxVUs"]
+            else:
+                raw["maxVUs"] = text
+
+
+def _preset_label(path: Path, options_dir: Path) -> str:
+    relative = path.relative_to(options_dir)
+    return str(relative.with_suffix("")) if relative.parent == Path("custom") else path.stem
+
+
+def _choose_preset(options_dir: Path) -> Optional[Load]:
+    try:
+        paths = discover_presets(options_dir)
+    except LoadError as error:
+        print(f"[punch] {error}", file=sys.stderr)
+        return None
+    if not paths:
+        print(f"[punch] no preset files under {options_dir}", file=sys.stderr)
+        return None
+    choice = _select([_preset_label(path, options_dir) for path in paths], "Preset file:")
+    try:
+        return config_load(paths[choice])
+    except LoadError as error:
+        print(f"[punch] {error}", file=sys.stderr)
+        return None
+
+
+def _choose_load(job: K6Job, options_dir: Path, title: str) -> Load:
+    """The load for one run; the cursor starts on Default."""
+    entries = ["Default (1 iteration)", "Quick check (5 iterations)"]
+    kinds = ["default", "quick"]
+    baseline_label = None
+    if job.k6_baseline is not None:
+        try:
+            baseline_label = f"Baseline ({describe(load_parameters(baseline_load(job)))})"
+        except LoadError:
+            baseline_label = "Baseline"
+    if baseline_label is not None:
+        entries.append(baseline_label)
+        kinds.append("baseline")
+    entries += ["Preset file...", "Build step by step..."]
+    kinds += ["preset", "build"]
+    while True:
+        kind = kinds[_select(entries, title)]
+        if kind == "default":
+            return DEFAULT_LOAD
+        if kind == "quick":
+            return QUICK_LOAD
+        if kind == "baseline":
+            return named_load("baseline", job)
+        if kind == "build":
+            try:
+                return parameters_load(_build_parameters(job))
+            except LoadError:
+                continue  # _build_parameters printed why; pick a load again
+        preset = _choose_preset(options_dir)
+        if preset is not None:
+            return preset
+
+
+def _recorded_scenario(job: K6Job) -> Optional[dict]:
+    if job.summary_output is None:
+        return None
+    try:
+        document = json.loads(job.summary_output.path.read_text(encoding="utf-8"))
+        scenario = document["punchLoad"]["scenario"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return scenario if isinstance(scenario, dict) else None
+
+
+def _offer_save(job: K6Job, options_dir: Path) -> Optional[Path]:
+    """Offer to keep a passed step-by-step load as options/custom/<name>.json."""
+    scenario = _recorded_scenario(job)
+    if scenario is None:
+        print("[punch] the run recorded no load scenario; not offering to save it.")
+        return None
+    custom = options_dir / "custom"
+    while True:
+        name = _prompt("Save this load as custom/<name>.json (a-z, 0-9, -; empty to skip)")
+        if not name:
+            return None
+        if not _SAVE_NAME.fullmatch(name):
+            print("[punch] use only a-z, 0-9, and - in the name", file=sys.stderr)
+            continue
+        path = custom / f"{name}.json"
+        if path.exists():
+            print(f"[punch] {path} already exists; pick another name", file=sys.stderr)
+            continue
+        custom.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"scenarios": {"default": scenario}}, indent=2) + "\n")
+        print(f"[punch] saved {path}; run it with --config custom/{name}.json")
+        return path
 
 
 def _choose_sizing(
     job: K6Job, catalog, options_dir: Path, optional_choices
 ) -> Optional[SizingPlan]:
-    """Options mode for a producer with sized targets; None keeps today's options flow."""
+    """Options mode for a producer with sized targets; None keeps the plain load picker."""
     pairs = sizing_pairs(job, catalog)
-    paths = discover_options(options_dir)
-    if not pairs or not paths:
+    if not pairs:
         return None
     if _select(["Options as usual", "Size for a target job"], "Load options:") == 0:
         return None
@@ -302,7 +461,13 @@ def _choose_sizing(
         target = targets[
             _select([f"{quoted[name]} for {name}" for name in targets], "Size for which target?")
         ]
-    plan = _choose_target_preset(job, target, catalog, paths)
+    while True:
+        target_load = _choose_load(catalog.jobs[target], options_dir, f"Load for {target}:")
+        try:
+            plan = size_producer(job, target, catalog, target_load)
+            break
+        except (SizingError, LoadError) as error:
+            print(f"[punch] {error}", file=sys.stderr)
     for line in summary_lines(plan):
         print(line)
     row_counts = {
@@ -405,18 +570,23 @@ def _run_job_menu(jobs_dir: Path, options_dir: Optional[Path], state_dir: Path) 
 
     base_url = _choose_base_url(job)
     sized = _choose_sizing(job, catalog, resolved_options_dir, choices)
-    config = _choose_options(job, resolved_options_dir) if sized is None else None
+    if sized is not None:
+        load = sized.load
+    else:
+        load = _choose_load(job, resolved_options_dir, f"Load for {job.name}:")
+    if load.source == "parameters" and job.summary_output is None:
+        print(f"[punch] {job.name}: {NO_SUMMARY}", file=sys.stderr)
+        return 1
     produce = _choose_produce(job, sized)
 
     environment = dict(os.environ)
     if base_url is not None:
         environment["BASE_URL"] = base_url
-    if sized is not None:
-        config = write_producer_config(sized, state_dir)
 
     command = build_compose_run_command(
-        job, environment, data_env=data_environment(job, {}, choices), config=config
+        job, environment, data_env=data_environment(job, {}, choices), load=load
     )
+    print(f"[punch] load: {load_summary(load)}")
     docker_run_confirmed = confirm_docker_run(
         command, assume_yes=False, stdin=sys.stdin, stdout=sys.stdout
     )
@@ -429,7 +599,7 @@ def _run_job_menu(jobs_dir: Path, options_dir: Optional[Path], state_dir: Path) 
         optional_choices=choices,
         producers_of=catalog.producers_of,
         docker_run_confirmed=docker_run_confirmed,
-        config=config,
+        load=load,
     )
     rc = _report(job, result)
     if result.child_exit_code is not None:
@@ -438,6 +608,8 @@ def _run_job_menu(jobs_dir: Path, options_dir: Optional[Path], state_dir: Path) 
         )
     if result.passed:
         print_metrics(job)
+        if sized is None and load.name == "parameters":
+            _offer_save(job, resolved_options_dir)
         if sized is not None:
             produced = {dataset.dataset: dataset.record_count for dataset in result.datasets}
             for line in shortfall(sized, produced):
@@ -514,12 +686,15 @@ def _run_workflow_menu(jobs_dir: Path, options_dir: Optional[Path], state_dir: P
     print()
     jobs = _pick_workflow(catalog)
     last = catalog.jobs[jobs[-1]]
-    picked = _choose_options(
-        last, resolved_options_dir, f"Load options for {last.name} (last step):"
-    )
+    last_load = _choose_load(last, resolved_options_dir, f"Load for {last.name} (last step):")
     answer = _prompt("Data sizing (each earlier step is sized for the next)? (Y/n)", default="y")
     sizing = not answer.lower().startswith("n")
-    loads: List[Load] = [*([AUTO] * (len(jobs) - 1)), picked] if sizing else [picked] * len(jobs)
+    if sizing:
+        loads: List[StepLoad] = [*([AUTO] * (len(jobs) - 1)), last_load]
+    else:
+        # A named load resolves per step (baseline is each step's own); others are shared.
+        shared: StepLoad = last_load.name if last_load.name in NAMED_LOADS else last_load
+        loads = [shared] * len(jobs)
     plan = plan_workflow(jobs, loads, catalog)
     if plan.errors:
         for error in plan.errors:

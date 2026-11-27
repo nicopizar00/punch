@@ -1,3 +1,5 @@
+> NOTE: partly superseded by ADR 0008 (load parameters); the decision below stays as written.
+
 # Spec: Punch workflows in the menu
 
 > **Status:** Implemented 2026-10-19. Supersedes in part

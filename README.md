@@ -35,7 +35,10 @@ docker compose build
 
 | Flag | Effect |
 |---|---|
-| `--config <path>` | k6 options JSON for this run (replaces `spec.k6.config`) |
+| `--quick` | The `quick` load: 1 VU sharing 5 iterations, `maxDuration` 5m |
+| `--baseline` | The job's `spec.k6.baseline` JSON |
+| `--config <value>` | A named load (`default`, `quick`, `baseline`) or a k6 options JSON path |
+| `--executor <name>` plus value flags | A load from parameters; see [Load](#load) |
 | `--produce <dataset\|all>` | Write a declared dataset; repeatable. Without it nothing is written |
 | `--data <dataset>=<path\|default>` | Read a dataset from another file beneath `spec.data.directory`, or use an optional dataset's built-in default |
 | `--size-for <target>` | Size this producer run for `<target>`; implies `--produce` for the datasets it feeds |
@@ -60,7 +63,7 @@ spec:
   compose: { file: docker-compose.yml, service: k6 }
   k6:
     script: /scripts/orders.js
-    config: options/5-iterations.json           # optional default load shape
+    baseline: options/baseline/orders.json      # optional: the job's own load, for --baseline
   environment: { forward: [BASE_URL], required: [BASE_URL] }
   sizing:                                       # optional
     iterationSeconds: 1.0                       # one iteration on one VU
@@ -81,14 +84,52 @@ directory forms a catalog; Punch checks that targets exist and consume the
 dataset, every required dataset has a producer, and producers of a dataset
 agree on columns. Bundled jobs declare no data.
 
-### Load shape
+### Load
 
-The load shape is a native k6 options JSON. Punch bind-mounts it read-only at
-`/punch/k6-config.json` and appends `--config /punch/k6-config.json`.
-`--config` (or a menu preset from `options/` beside the jobs directory)
-replaces `spec.k6.config` for one run; with neither, no config is passed. k6
-lets script options override a config file, so a script that takes its shape from the config must not export
-`scenarios`, `vus`, `iterations`, `duration`, or `stages`.
+Every run applies exactly one load. Without a load flag it is `default`: one
+iteration on one VU (`per-vu-iterations`, `maxDuration` 10m), the same as a
+plain `k6 run`. The flags `--quick`, `--baseline`, `--config`, and
+`--executor` are mutually exclusive.
+
+| Load | Definition | Reaches k6 as |
+|---|---|---|
+| `default` | `per-vu-iterations`, 1 VU, 1 iteration, `maxDuration` 10m | No variables; the script's `loadOptions` returns it |
+| `quick` | `shared-iterations`, 1 VU, 5 iterations, `maxDuration` 5m | `PUNCH_LOAD_*` variables |
+| `baseline` | The JSON `spec.k6.baseline` names | `k6 run --config` |
+| Parameters | `--executor <name>` plus the value flags that executor accepts | `PUNCH_LOAD_*` variables |
+| Preset or custom config | A k6 options JSON, chosen with `--config` (a menu preset from `options/` beside the jobs directory) | `k6 run --config` |
+
+`default`, `quick`, and `baseline` are reserved: the menu's preset list, and
+`--config` resolved against an options directory, fail when that directory
+holds a file named after one. A job without `spec.k6.baseline`
+rejects `--baseline` with a message naming the key, and `spec.k6.config` fails
+to load with a message naming `spec.k6.baseline`.
+
+**Parameters.** `--executor` takes one of the six k6 executors. Each executor
+accepts only its own value flags (`--vus`, `--iterations`, `--max-duration`,
+`--duration`, `--start-vus`, `--stages`, `--rate`, `--start-rate`,
+`--time-unit`, `--pre-allocated-vus`, `--max-vus`); Punch rejects any other
+before Docker starts. It sets `PUNCH_LOAD=parameters`, `PUNCH_LOAD_EXECUTOR`,
+and one `PUNCH_LOAD_*` variable per value. The shared function `loadOptions`
+(`src/tests/support/load.ts`) reads them and builds the scenario, so a script
+exports `options = loadOptions()` and no `scenarios`, `vus`, `iterations`,
+`duration`, or `stages` of its own. `loadOptions` also records the applied
+load as `punchLoad` in the summary.
+
+**JSON loads.** Punch bind-mounts the JSON read-only at
+`/punch/k6-config.json`, appends `--config /punch/k6-config.json`, and sets
+`PUNCH_LOAD=config`, which makes `loadOptions` return `{}` so the JSON
+applies. k6 lets script options override a config file, so a script must not
+export its own load keys.
+
+**Proof.** A run from parameters needs `outputs.summary` in the job. Punch
+reads the summary afterward and fails the run with "the script did not apply
+the load parameters" when `punchLoad` disagrees with what it passed.
+
+**Menu.** `Run job` offers `Default`, `Quick check`, `Baseline` (when the job
+declares one), the presets, and a step-by-step builder that asks only the
+questions the chosen executor needs. A passed builder load can be saved as
+`options/custom/<name>.json`.
 
 ### Datasets
 
@@ -110,14 +151,18 @@ lets script options override a config file, so a script that takes its shape fro
   menu asks first), still one Compose run, and Punch names the job to run
   next. Esc cancels; `--no-input` skips pickers.
 - **Sizing for a target.** A producer with `spec.sizing` can be sized for any
-  `targets` job that also declares it. Punch reads the target's shape
-  from a k6 config (`shared-iterations`, `per-vu-iterations`, `constant-vus`,
-  or top-level `vus`/`iterations`/`duration`), adds its `margin`, and runs the
-  producer with a generated `shared-iterations` config
-  (`reports/state/k6-config-<producer>.json`) with enough VUs to finish inside
-  `maxSeconds`. Menu: `Size for a target job`; CLI: `--size-for <target>`
-  (shape from `--config`, else the target's `spec.k6.config`). Fewer rows than
-  needed prints a warning; the exit code is unchanged.
+  `targets` job that also declares it. Punch reads the target's load (any
+  single-scenario load: parameters, a named load, or a JSON), estimates the
+  rows one target run reads, adds the target's `margin`, and runs the producer
+  as `shared-iterations` load parameters with enough VUs to finish inside
+  `maxSeconds` (its `maxDuration` is `maxSeconds` plus 30 s). Estimates use
+  iteration counts, or `sizing.iterationSeconds` for `constant-vus` and
+  `ramping-vus`, or the rate for the arrival-rate executors; an arrival-rate
+  estimate is an upper bound. No JSON is written. Menu:
+  `Size for a target job`; CLI: `--size-for <target>`, with the target's load from the same load
+  flags (`default` when none). A load with more than one scenario is not
+  sizable. Fewer rows than needed prints a warning; the exit code is
+  unchanged.
 - **Workflows (menu only).** `Run workflow` builds a Punch workflow one step
   at a time: step 1 from the jobs that need no earlier step, then only jobs
   that read what the previous step writes, with `Done` from step 3 on. The

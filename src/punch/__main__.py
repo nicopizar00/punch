@@ -27,6 +27,7 @@ from punch.data_plan import (
     plan_data,
     switch_hint,
 )
+from punch.load import Load, LoadError, add_load_arguments, load_evidence, load_from_arguments
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPORTS_DIR = REPO_ROOT / "reports"
@@ -213,7 +214,7 @@ def _evidence_result(
     switched_from: tuple[str, ...] = (),
     data_sources: dict[str, str] | None = None,
     sizing: dict | None = None,
-    config: Path | None = None,
+    load: Load | None = None,
 ) -> dict:
     return {
         "test": job.name,
@@ -235,7 +236,8 @@ def _evidence_result(
         **({"switchedFrom": list(switched_from)} if switched_from else {}),
         **({"dataSources": data_sources} if data_sources else {}),
         **({"sizing": sizing} if sizing else {}),
-        **({"config": _evidence_path(job, config)} if config is not None else {}),
+        **({"load": load_evidence(load)} if load is not None else {}),
+        **({"config": _evidence_path(job, load.config)} if load and load.config else {}),
     }
 
 
@@ -255,20 +257,21 @@ def cmd_run(args: argparse.Namespace) -> int:
         data_sources,
         execute_job,
         paths_collide,
+        required_data_paths,
         resolve_data_args,
         used_data_paths,
         validate_produce,
     )
-    from punch.job import JobError, read_k6_config
+    from punch.job import JobError
     from punch.sizing import (
         SizingError,
+        dataset_shortfall_warnings,
         input_warnings,
         next_hint,
         shortfall,
         size_producer,
         sizing_evidence,
         summary_lines,
-        write_producer_config,
     )
 
     started = datetime.now(timezone.utc).isoformat()
@@ -280,11 +283,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             flush=True,
         )
         return 1
-    config_path = Path(args.config).resolve() if args.config else None
     try:
         jobs = _load_selected_jobs(args.selector)
-        if config_path is not None:
-            read_k6_config(config_path)
     except JobError as error:
         print(f"[punch] {error}", file=sys.stderr, flush=True)
         return 1
@@ -364,17 +364,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         sized_job = runnable[0]
         try:
             catalog = load_catalog(sized_job.source_path.parent)
-            # --config names the target's shape here; the producer runs sized.
-            target = catalog.jobs.get(size_for)
-            target_config = config_path or (target.k6_config if target is not None else None)
-            sizing_plan = size_producer(
-                sized_job,
-                size_for,
-                catalog,
-                read_k6_config(target_config) if target_config is not None else {},
-                preset=target_config.stem if target_config is not None else None,
-            )
-        except (CatalogError, SizingError, JobError) as error:
+            # The load flags describe the target's load here; the producer runs sized.
+            target_load = load_from_arguments(args, catalog.jobs.get(size_for, sized_job))
+            sizing_plan = size_producer(sized_job, size_for, catalog, target_load)
+        except (CatalogError, SizingError, JobError, LoadError) as error:
             print(f"[punch] {error}", file=sys.stderr, flush=True)
             results.append(
                 _evidence_result(
@@ -432,9 +425,22 @@ def cmd_run(args: argparse.Namespace) -> int:
                 break
             continue
         choices = plan.optional_choices if plan is not None else preset
-        config = config_path
+        try:
+            load = sizing_plan.load if sizing_plan is not None else load_from_arguments(args, job)
+        except LoadError as error:
+            print(f"[punch] {error}", file=sys.stderr, flush=True)
+            results.append(
+                _evidence_result(
+                    job,
+                    ExecutionResult(job.name, (), None, False, str(error)),
+                    switched_from=switched_from,
+                )
+            )
+            overall_rc = overall_rc or 1
+            if not args.keep_going:
+                break
+            continue
         if sizing_plan is not None:
-            config = write_producer_config(sizing_plan, STATE_DIR)
             for line in summary_lines(sizing_plan):
                 print(line, flush=True)
             row_counts = {
@@ -442,6 +448,15 @@ def cmd_run(args: argparse.Namespace) -> int:
                 for dataset, path in used_data_paths(job, overrides, choices).items()
             }
             for line in input_warnings(sizing_plan, row_counts):
+                print(line, flush=True)
+        else:
+            # Absent or empty datasets fail the preflight inside execute_job instead.
+            row_counts = {
+                dataset: data_row_count(path)
+                for dataset, path in required_data_paths(job, overrides).items()
+            }
+            existing = {dataset: rows for dataset, rows in row_counts.items() if rows > 0}
+            for line in dataset_shortfall_warnings(job, load, existing):
                 print(line, flush=True)
 
         result = execute_job(
@@ -452,7 +467,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             optional_choices=choices,
             producers_of=catalog.producers_of,
             log_path=LOGS_DIR / f"k6-{job.name}.log",
-            config=config,
+            load=load,
         )
         produced = {
             dataset.dataset: dataset.record_count
@@ -466,7 +481,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 switched_from=switched_from,
                 data_sources=data_sources(job, overrides, choices),
                 sizing=sizing_evidence(sizing_plan, produced) if sizing_plan is not None else None,
-                config=config or job.k6_config,
+                load=load,
             )
         )
         if result.passed and switched_from:
@@ -552,19 +567,14 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--no-input", action="store_true", help="Never open the data-source or producer pickers."
     )
-    run_p.add_argument(
-        "--config",
-        metavar="PATH",
-        default=None,
-        help="k6 options JSON passed as `k6 run --config` " "(default: the job's spec.k6.config).",
-    )
+    add_load_arguments(run_p)
     run_p.add_argument(
         "--size-for",
         metavar="TARGET",
         default=None,
-        help="Size this producer run for TARGET: rows from TARGET's k6 config "
-        "(--config, else TARGET's spec.k6.config) plus its margin; "
-        "implies --produce for the datasets it feeds TARGET.",
+        help="Size this producer run for TARGET: rows from TARGET's load plus its margin; "
+        "implies --produce for the datasets it feeds TARGET. The load flags describe "
+        "TARGET's load; with no flag it is TARGET's default.",
     )
 
     menu_p = sub.add_parser("menu", help="Interactively pick and run a k6 job from a directory.")

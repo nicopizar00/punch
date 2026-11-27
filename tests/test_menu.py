@@ -14,7 +14,9 @@ from rich.cells import cell_len
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from punch.load import DEFAULT_LOAD, load_summary
 from punch.menu import discover_jobs, run_menu
+from punch.workflow import plan_workflow
 
 DEFAULT_BASE_URL = "http://host.docker.internal:3001"
 ITERATIONS_5 = {
@@ -48,6 +50,20 @@ from pathlib import Path
 arguments = Path(os.environ["FAKE_DOCKER_ARGS"])
 with arguments.open("a", encoding="utf-8") as file:
     file.write(json.dumps(sys.argv[1:]) + "\\n")
+
+sys.path.insert(0, os.environ["FAKE_DOCKER_SRC"])
+from punch.load import parameters_from_environment, scenario
+
+# A parameters load is proved by the k6 summary; write what a faithful script would.
+pairs = {}
+for index, argument in enumerate(sys.argv):
+    if argument == "-e" and sys.argv[index + 1].startswith("PUNCH_LOAD"):
+        name, _, value = sys.argv[index + 1].partition("=")
+        pairs[name] = value
+if pairs.get("PUNCH_LOAD") == "parameters":
+    parameters = parameters_from_environment(pairs)
+    record = {"punchLoad": {"source": "parameters", "scenario": scenario(parameters)}}
+    Path("summary.json").write_text(json.dumps(record), encoding="utf-8")
 
 by_script = json.loads(os.environ.get("FAKE_DOCKER_STDOUT_BY_SCRIPT", "{}"))
 script = next((argument for argument in sys.argv[1:] if argument in by_script), None)
@@ -98,6 +114,7 @@ class MenuTests(unittest.TestCase):
             {
                 "PATH": f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
                 "FAKE_DOCKER_ARGS": str(self.args_path),
+                "FAKE_DOCKER_SRC": str(Path(__file__).resolve().parents[1] / "src"),
             },
         )
         self.environment_patch.start()
@@ -120,7 +137,7 @@ class MenuTests(unittest.TestCase):
         sizing: dict | None = None,
         config: str | None = None,
     ) -> Path:
-        environment = f"    config: {config}\n" if config else ""
+        environment = f"    baseline: {config}\n" if config else ""
         if forward:
             environment += "  environment:\n    forward: [" + ", ".join(forward) + "]\n"
         data = ""
@@ -145,6 +162,7 @@ class MenuTests(unittest.TestCase):
                 if sizing
                 else "  sizing: {}\n"
             )
+        data += "  outputs:\n    summary:\n      path: summary.json\n"
         path = self.root / f"{name}.yaml"
         path.write_text(
             JOB_TEMPLATE.format(
@@ -216,7 +234,7 @@ class MenuTests(unittest.TestCase):
 
     def test_run_menu_executes_selected_job_once(self) -> None:
         self.write_job("fixture", forward=["BASE_URL"])
-        with self.select_menu(0, 0, 0):
+        with self.select_menu(0, 0, 0, 0):
             rc = run_menu(self.root)
         self.assertEqual(rc, 0)
         self.assertEqual(len(self.fake_docker_calls()), 1)
@@ -224,7 +242,7 @@ class MenuTests(unittest.TestCase):
     def test_interrupt_during_job_reports_clean_exit(self) -> None:
         self.write_job("fixture")
         stderr = io.StringIO()
-        with self.select_menu(0, 0):
+        with self.select_menu(0, 0, 0):
             with patch("punch.menu.execute_job", side_effect=KeyboardInterrupt):
                 with patch("sys.stderr", stderr):
                     rc = run_menu(self.root)
@@ -235,7 +253,7 @@ class MenuTests(unittest.TestCase):
 
     def test_custom_base_url_is_forwarded_to_compose_run(self) -> None:
         self.write_job("fixture", forward=["BASE_URL"])
-        with self.select_menu(0, 0, 1):
+        with self.select_menu(0, 0, 1, 0):
             with patch("builtins.input", return_value="http://example.invalid"):
                 rc = run_menu(self.root)
         self.assertEqual(rc, 0)
@@ -249,7 +267,7 @@ class MenuTests(unittest.TestCase):
     def test_declining_produce_prompt_runs_without_writing_data(self) -> None:
         self.write_pair()
         with patch.dict(os.environ, {"FAKE_DOCKER_STDOUT": "[DATA orders] 1"}):
-            with self.select_menu(0, 1):
+            with self.select_menu(0, 1, 0):
                 with patch("builtins.input", return_value="n") as prompt:
                     rc = run_menu(self.root)
         self.assertEqual(rc, 0)
@@ -260,7 +278,7 @@ class MenuTests(unittest.TestCase):
     def test_accepting_produce_prompt_writes_dataset(self) -> None:
         self.write_pair()
         with patch.dict(os.environ, {"FAKE_DOCKER_STDOUT": "[DATA orders] 1"}):
-            with self.select_menu(0, 1):
+            with self.select_menu(0, 1, 0):
                 with patch("builtins.input", return_value="y"):
                     rc = run_menu(self.root)
         self.assertEqual(rc, 0)
@@ -289,11 +307,11 @@ class MenuTests(unittest.TestCase):
         output = io.StringIO()
         with patch.dict(os.environ, {"FAKE_DOCKER_STDOUT": "[DATA orders] 1"}):
             # top-level, job (consumer=1), producer picker (producer=1), base URL (0)
-            with self.record_menus(0, 1, 1, 0) as calls, patch("sys.stdout", output):
+            with self.record_menus(0, 1, 1, 0, 0) as calls, patch("sys.stdout", output):
                 with patch("builtins.input", return_value="y") as prompt:
                     rc = run_menu(self.root)
         self.assertEqual(rc, 0)
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(calls), 5)
         entries, kwargs = calls[2]
         self.assertEqual(entries, ["a-producer", "producer  (recommended)"])
         self.assertEqual(kwargs["cursor_index"], 1)
@@ -311,7 +329,7 @@ class MenuTests(unittest.TestCase):
         output = io.StringIO()
         with patch.dict(os.environ, {"FAKE_DOCKER_STDOUT": "[DATA orders] 1"}):
             # top-level, job (consumer=0), producer picker (0)
-            with self.record_menus(0, 0, 0), patch("sys.stdout", output):
+            with self.record_menus(0, 0, 0, 0), patch("sys.stdout", output):
                 with patch("builtins.input", return_value="n"):
                     rc = run_menu(self.root)
         self.assertEqual(rc, 0)
@@ -324,7 +342,7 @@ class MenuTests(unittest.TestCase):
         self.write_job("consumer", optional=["orders"])
         (self.root / "data").mkdir()
         (self.root / "data" / "orders.csv").write_text("id\n1\n", encoding="utf-8")
-        with self.record_menus(0, 0, 0) as calls:
+        with self.record_menus(0, 0, 0, 0) as calls:
             rc = run_menu(self.root)
         self.assertEqual(rc, 0)
         entries, kwargs = calls[2]
@@ -352,7 +370,7 @@ class MenuTests(unittest.TestCase):
         self.write_job("consumer", optional=["orders"])
         (self.root / "data").mkdir()
         (self.root / "data" / "orders.csv").write_text("id\n1\n", encoding="utf-8")
-        with self.record_menus(0, 0, 1):
+        with self.record_menus(0, 0, 1, 0):
             rc = run_menu(self.root)
         self.assertEqual(rc, 0)
         [call] = self.fake_docker_calls()
@@ -362,10 +380,10 @@ class MenuTests(unittest.TestCase):
         self.write_pair()
         (self.root / "data").mkdir()
         (self.root / "data" / "orders.csv").write_text("id\n1\n", encoding="utf-8")
-        with self.record_menus(0, 0) as calls:
+        with self.record_menus(0, 0, 0) as calls:
             rc = run_menu(self.root)
         self.assertEqual(rc, 0)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         [call] = self.fake_docker_calls()
         self.assertIn("/scripts/consumer.js", call)
 
@@ -391,7 +409,7 @@ class MenuTests(unittest.TestCase):
     def test_current_target_defaults_to_docker_host_json_when_base_url_unset(self) -> None:
         self.write_job("fixture", forward=["BASE_URL"])
         os.environ.pop("BASE_URL", None)
-        with self.select_menu(0, 0, 0):
+        with self.select_menu(0, 0, 0, 0):
             rc = run_menu(self.root)
         self.assertEqual(rc, 0)
         [call] = self.fake_docker_calls()
@@ -400,7 +418,7 @@ class MenuTests(unittest.TestCase):
     def test_env_base_url_takes_precedence_over_docker_host_json(self) -> None:
         self.write_job("fixture", forward=["BASE_URL"])
         with patch.dict(os.environ, {"BASE_URL": "http://current.invalid"}):
-            with self.select_menu(0, 0, 0):
+            with self.select_menu(0, 0, 0, 0):
                 rc = run_menu(self.root)
         self.assertEqual(rc, 0)
         [call] = self.fake_docker_calls()
@@ -412,7 +430,7 @@ class MenuTests(unittest.TestCase):
         ever a valid target for the plain 'k6' service."""
         self.write_job("fixture", forward=["BASE_URL"], service="k6-browser")
         os.environ.pop("BASE_URL", None)
-        with self.select_menu(0, 0, 0):
+        with self.select_menu(0, 0, 0, 0):
             rc = run_menu(self.root)
         self.assertEqual(rc, 0)
         [call] = self.fake_docker_calls()
@@ -421,7 +439,7 @@ class MenuTests(unittest.TestCase):
     def test_current_target_falls_back_to_docker_host_json_for_unknown_service(self) -> None:
         self.write_job("fixture", forward=["BASE_URL"], service="k6-otel")
         os.environ.pop("BASE_URL", None)
-        with self.select_menu(0, 0, 0):
+        with self.select_menu(0, 0, 0, 0):
             rc = run_menu(self.root)
         self.assertEqual(rc, 0)
         [call] = self.fake_docker_calls()
@@ -579,7 +597,7 @@ class MenuTests(unittest.TestCase):
     def test_second_job_is_selected_from_sorted_menu(self) -> None:
         self.write_job("alpha")
         self.write_job("beta")
-        with self.select_menu(0, 1):
+        with self.select_menu(0, 1, 0):
             rc = run_menu(self.root)
         self.assertEqual(rc, 0)
         calls = self.fake_docker_calls()
@@ -640,84 +658,114 @@ class MenuTests(unittest.TestCase):
         self.assertIn(self.mount(path), call)
         self.assertEqual(call[-2:], ["--config", "/punch/k6-config.json"])
 
-    def test_discover_options_lists_json_files_sorted(self) -> None:
-        self.write_options("b-preset", ITERATIONS_5)
-        self.write_options("a-preset", ITERATIONS_5)
-        from punch.menu import discover_options
+    # Load picker entries without a baseline: Default 0, Quick 1, Preset file 2, Build 3.
+    # With a baseline: Default 0, Quick 1, Baseline 2, Preset file 3, Build 4.
 
+    def run_with_load(self, *indices: int | None, answers=(), stdout=None):
+        """Run the job menu; `indices` are the selections, `answers` the typed lines."""
+        with self.record_menus(*indices) as calls:
+            with patch("builtins.input", side_effect=list(answers)) as prompt:
+                with patch("sys.stdout", stdout or io.StringIO()):
+                    rc = run_menu(self.root, options_dir=self.root_options_dir())
+        return rc, calls, prompt
+
+    def sent_load(self, call: list[str]) -> dict[str, str]:
+        return dict(part.split("=", 1) for part in call if part.startswith("PUNCH_LOAD"))
+
+    def test_enter_on_the_load_picker_runs_default(self) -> None:
+        self.write_job("fixture")
+        rc, calls, _ = self.run_with_load(0, 0, 0)
+        self.assertEqual(rc, 0)
+        entries, options = calls[2]
         self.assertEqual(
-            [path.stem for path in discover_options(self.root_options_dir())],
-            ["a-preset", "b-preset"],
+            entries,
+            [
+                "Default (1 iteration)",
+                "Quick check (5 iterations)",
+                "Preset file...",
+                "Build step by step...",
+            ],
         )
-
-    def test_options_preset_is_passed_as_k6_config(self) -> None:
-        self.write_job("fixture", forward=["BASE_URL"])
-        preset = self.write_options("5-iterations", ITERATIONS_5)
-        with self.select_menu(0, 0, 0, 1):
-            rc = run_menu(self.root, options_dir=self.root_options_dir())
-        self.assertEqual(rc, 0)
-        [call] = self.fake_docker_calls()
-        self.assertRunsWithConfig(call, preset)
-
-    def test_job_default_entry_keeps_spec_config(self) -> None:
-        default = self.write_options("5-iterations", ITERATIONS_5)
-        self.write_options("5-vu-5m", CONSTANT_5_VUS_5M)
-        self.write_job("fixture", forward=["BASE_URL"], config="options/5-iterations.json")
-        with self.select_menu(0, 0, 0, 0):
-            rc = run_menu(self.root, options_dir=self.root_options_dir())
-        self.assertEqual(rc, 0)
-        [call] = self.fake_docker_calls()
-        self.assertRunsWithConfig(call, default)
-
-    def test_missing_options_dir_skips_step(self) -> None:
-        self.write_job("fixture", forward=["BASE_URL"])
-        with self.select_menu(0, 0, 0):
-            rc = run_menu(self.root, options_dir=self.root_options_dir())
-        self.assertEqual(rc, 0)
-        [call] = self.fake_docker_calls()
-        self.assertNotIn("--config", call)
-
-    def test_options_step_is_offered_to_jobs_forwarding_only_base_url(self) -> None:
-        self.write_job("fixture", forward=["BASE_URL"])
-        self.write_options("5-iterations", ITERATIONS_5)
-        with self.record_menus(0, 0, 0, 0) as calls:
-            rc = run_menu(self.root, options_dir=self.root_options_dir())
-        self.assertEqual(rc, 0)
-        self.assertEqual(calls[3][0], ["Job default (script options)", "5-iterations"])
-        [call] = self.fake_docker_calls()
-        self.assertNotIn("--config", call)
-
-    def test_options_menu_starts_on_the_job_default(self) -> None:
-        self.write_options("1-iteration", {"iterations": 1})
-        self.write_options("5-iterations", ITERATIONS_5)
-        self.write_job("fixture", forward=["BASE_URL"], config="options/5-iterations.json")
-        with self.record_menus(0, 0, 0, 0) as calls:
-            rc = run_menu(self.root, options_dir=self.root_options_dir())
-        self.assertEqual(rc, 0)
-        entries, options = calls[-1]
-        self.assertEqual(entries, ["Job default (5-iterations)", "1-iteration", "5-iterations"])
+        self.assertEqual(options["title"], "Load for fixture:")
         self.assertEqual(options["cursor_index"], 0)
+        [call] = self.fake_docker_calls()
+        self.assertEqual(self.sent_load(call), {})
+        self.assertNotIn("--config", call)
 
-    def test_canceling_options_menu_does_not_run_job(self) -> None:
-        self.write_job("fixture", forward=["BASE_URL"])
-        self.write_options("5-iterations", ITERATIONS_5)
-        with self.select_menu(0, 0, 0, None):
-            rc = run_menu(self.root, options_dir=self.root_options_dir())
+    def test_quick_check_sends_the_quick_parameters(self) -> None:
+        self.write_job("fixture")
+        rc, _, _ = self.run_with_load(0, 0, 1)
         self.assertEqual(rc, 0)
-        self.assertEqual(self.fake_docker_calls(), [])
+        [call] = self.fake_docker_calls()
+        self.assertEqual(self.sent_load(call)["PUNCH_LOAD_ITERATIONS"], "5")
 
-    def test_malformed_options_json_warns_and_uses_the_job_default(self) -> None:
-        default = self.write_options("5-iterations", ITERATIONS_5)
-        self.write_options("broken", "not json")
-        self.write_job("fixture", forward=["BASE_URL"], config="options/5-iterations.json")
+    def test_summary_is_printed_before_docker(self) -> None:
+        self.write_job("fixture")
+        output = io.StringIO()
+        self.run_with_load(0, 0, 1, stdout=output)
+        self.assertIn("[punch] load: quick: shared-iterations: 5 iterations", output.getvalue())
+
+    def test_baseline_entry_is_absent_without_a_baseline(self) -> None:
+        self.write_job("fixture")
+        _, calls, _ = self.run_with_load(0, 0, 0)
+        self.assertFalse(any(entry.startswith("Baseline") for entry in calls[2][0]))
+
+    def test_baseline_entry_runs_the_baseline_config(self) -> None:
+        baseline = self.write_options("5-vu-5m", CONSTANT_5_VUS_5M)
+        self.write_job("fixture", config="options/5-vu-5m.json")
+        rc, calls, _ = self.run_with_load(0, 0, 2)
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[2][0][2], "Baseline (constant-vus: 5 VUs for 5m)")
+        self.assertEqual(calls[2][1]["cursor_index"], 0)
+        [call] = self.fake_docker_calls()
+        self.assertRunsWithConfig(call, baseline)
+
+    def test_preset_list_includes_custom_files(self) -> None:
+        self.write_options("5-iterations", ITERATIONS_5)
+        custom = self.root_options_dir() / "custom"
+        custom.mkdir()
+        (custom / "mine.json").write_text(json.dumps(CONSTANT_5_VUS_5M), encoding="utf-8")
+        self.write_job("fixture")
+        rc, calls, _ = self.run_with_load(0, 0, 2, 1)
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[3][0], ["5-iterations", "custom/mine"])
+        [call] = self.fake_docker_calls()
+        self.assertRunsWithConfig(call, custom / "mine.json")
+
+    def test_preset_file_without_presets_asks_again(self) -> None:
+        self.write_job("fixture")
         errors = io.StringIO()
-        # entries: job default, 5-iterations, broken
-        with self.select_menu(0, 0, 0, 2), patch("sys.stderr", errors):
-            rc = run_menu(self.root, options_dir=self.root_options_dir())
+        with patch("sys.stderr", errors):
+            rc, calls, _ = self.run_with_load(0, 0, 2, 0)
+        self.assertEqual(rc, 0)
+        self.assertIn("no preset files", errors.getvalue())
+        self.assertEqual(len(calls), 4)
+
+    def test_unreadable_preset_asks_again(self) -> None:
+        self.write_options("broken", "not json")
+        self.write_job("fixture")
+        errors = io.StringIO()
+        with patch("sys.stderr", errors):
+            rc, _, _ = self.run_with_load(0, 0, 2, 0, 0)
         self.assertEqual(rc, 0)
         self.assertIn("could not read k6 config", errors.getvalue())
         [call] = self.fake_docker_calls()
-        self.assertRunsWithConfig(call, default)
+        self.assertEqual(self.sent_load(call), {})
+
+    def test_reserved_preset_name_is_reported_and_asks_again(self) -> None:
+        self.write_options("quick", ITERATIONS_5)
+        self.write_job("fixture")
+        errors = io.StringIO()
+        with patch("sys.stderr", errors):
+            rc, _, _ = self.run_with_load(0, 0, 2, 0)
+        self.assertEqual(rc, 0)
+        self.assertIn("reserved load name", errors.getvalue())
+
+    def test_canceling_the_load_picker_does_not_run_job(self) -> None:
+        self.write_job("fixture")
+        rc, _, _ = self.run_with_load(0, 0, None)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.fake_docker_calls(), [])
 
     def test_default_options_dir_is_sibling_of_jobs_dir(self) -> None:
         jobs_dir = self.root / "jobs"
@@ -739,11 +787,235 @@ class MenuTests(unittest.TestCase):
         options_dir.mkdir()
         preset = options_dir / "5-iterations.json"
         preset.write_text(json.dumps(ITERATIONS_5), encoding="utf-8")
-        with self.select_menu(0, 0, 0, 1):
+        with self.select_menu(0, 0, 0, 2, 0):
             rc = run_menu(jobs_dir)
         self.assertEqual(rc, 0)
         [call] = self.fake_docker_calls()
         self.assertRunsWithConfig(call, preset)
+
+    # Builder: executor index 2 is constant-vus (vus, duration); 0 is shared-iterations.
+
+    def test_builder_asks_only_the_executors_values(self) -> None:
+        self.write_job("fixture")
+        rc, calls, prompt = self.run_with_load(0, 0, 3, 2, answers=["3", "2m", ""])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[3][0][2], "Constant VUs for a duration               (constant-vus)")
+        self.assertEqual(calls[3][1]["title"], "Executor:")
+        self.assertEqual(len(calls[3][0]), 6)
+        self.assertEqual(prompt.call_count, 3)  # vus, duration, then the save offer
+        [call] = self.fake_docker_calls()
+        self.assertEqual(
+            self.sent_load(call),
+            {
+                "PUNCH_LOAD": "parameters",
+                "PUNCH_LOAD_EXECUTOR": "constant-vus",
+                "PUNCH_LOAD_VUS": "3",
+                "PUNCH_LOAD_DURATION": "2m",
+            },
+        )
+
+    def test_enter_on_a_k6_default_leaves_the_key_unset(self) -> None:
+        self.write_job("fixture")
+        rc, _, _ = self.run_with_load(0, 0, 3, 0, answers=["", "7", "", ""])
+        self.assertEqual(rc, 0)
+        [call] = self.fake_docker_calls()
+        self.assertEqual(
+            self.sent_load(call),
+            {
+                "PUNCH_LOAD": "parameters",
+                "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+                "PUNCH_LOAD_ITERATIONS": "7",
+            },
+        )
+
+    def test_builder_defaults_come_from_a_matching_baseline(self) -> None:
+        self.write_options("5-vu-5m", CONSTANT_5_VUS_5M)
+        self.write_job("fixture", config="options/5-vu-5m.json")
+        # constant-vus matches the baseline: Enter keeps vus 5 and duration 5m.
+        rc, _, prompt = self.run_with_load(0, 0, 4, 2, answers=["", "", ""])
+        self.assertEqual(rc, 0)
+        self.assertIn("[5]", prompt.call_args_list[0].args[0])
+        self.assertIn("[5m]", prompt.call_args_list[1].args[0])
+        [call] = self.fake_docker_calls()
+        load = self.sent_load(call)
+        self.assertEqual((load["PUNCH_LOAD_VUS"], load["PUNCH_LOAD_DURATION"]), ("5", "5m"))
+
+    def test_builder_ignores_a_baseline_with_another_executor(self) -> None:
+        self.write_options("5-vu-5m", CONSTANT_5_VUS_5M)
+        self.write_job("fixture", config="options/5-vu-5m.json")
+        _, _, prompt = self.run_with_load(0, 0, 4, 0, answers=["", "", "", ""])
+        self.assertIn("[1]", prompt.call_args_list[0].args[0])
+        self.assertNotIn("[5]", prompt.call_args_list[0].args[0])
+
+    def test_required_value_is_asked_again_until_valid(self) -> None:
+        self.write_job("fixture")
+        errors = io.StringIO()
+        with patch("sys.stderr", errors):
+            rc, _, prompt = self.run_with_load(0, 0, 3, 2, answers=["", "", "2 minutes", "2m", ""])
+        self.assertEqual(rc, 0)
+        self.assertIn("--duration is required", errors.getvalue())
+        self.assertIn("--duration must be a positive duration", errors.getvalue())
+        [call] = self.fake_docker_calls()
+        self.assertEqual(self.sent_load(call)["PUNCH_LOAD_DURATION"], "2m")
+
+    def test_invalid_count_is_asked_again(self) -> None:
+        self.write_job("fixture")
+        errors = io.StringIO()
+        with patch("sys.stderr", errors):
+            rc, _, _ = self.run_with_load(0, 0, 3, 2, answers=["zero", "4", "1m", ""])
+        self.assertEqual(rc, 0)
+        self.assertIn("--vus must be a whole number", errors.getvalue())
+        [call] = self.fake_docker_calls()
+        self.assertEqual(self.sent_load(call)["PUNCH_LOAD_VUS"], "4")
+
+    def test_stages_are_entered_one_pair_at_a_time(self) -> None:
+        self.write_job("fixture")
+        # ramping-vus (index 3): startVUs, then stages 30s:5, 1m:0, empty.
+        rc, _, _ = self.run_with_load(0, 0, 3, 3, answers=["", "30s:5", "1m:0", "", ""])
+        self.assertEqual(rc, 0)
+        [call] = self.fake_docker_calls()
+        self.assertEqual(self.sent_load(call)["PUNCH_LOAD_STAGES"], "30s:5,1m:0")
+
+    def test_a_bad_stage_pair_is_asked_again(self) -> None:
+        self.write_job("fixture")
+        errors = io.StringIO()
+        with patch("sys.stderr", errors):
+            rc, _, _ = self.run_with_load(0, 0, 3, 3, answers=["", "30s", "30s:5", "", ""])
+        self.assertEqual(rc, 0)
+        self.assertIn("<duration>:<target>", errors.getvalue())
+        [call] = self.fake_docker_calls()
+        self.assertEqual(self.sent_load(call)["PUNCH_LOAD_STAGES"], "30s:5")
+
+    def test_empty_stages_are_asked_again_when_required(self) -> None:
+        self.write_job("fixture")
+        errors = io.StringIO()
+        with patch("sys.stderr", errors):
+            rc, _, _ = self.run_with_load(0, 0, 3, 3, answers=["", "", "30s:5", "", ""])
+        self.assertEqual(rc, 0)
+        self.assertIn("at least one stage is required", errors.getvalue())
+
+    def test_max_vus_below_pre_allocated_asks_max_vus_again(self) -> None:
+        self.write_job("fixture")
+        errors = io.StringIO()
+        answers = ["2m", "10", "", "20", "5", "30"]  # max VUs 5 fails, then 30
+        # constant-arrival-rate (index 4): duration, rate, timeUnit, preAllocatedVUs, maxVUs.
+        with patch("sys.stderr", errors):
+            rc, _, _ = self.run_with_load(0, 0, 3, 4, answers=[*answers, ""])
+        self.assertEqual(rc, 0)
+        self.assertIn("--max-vus must be at least --pre-allocated-vus", errors.getvalue())
+        [call] = self.fake_docker_calls()
+        self.assertEqual(self.sent_load(call)["PUNCH_LOAD_MAX_VUS"], "30")
+
+    def test_a_builder_load_k6_would_reject_returns_to_the_load_list(self) -> None:
+        self.write_job("fixture")
+        errors = io.StringIO()
+        # shared-iterations (index 0): vus 5, iterations and maxDuration left unset.
+        with patch("sys.stderr", errors):
+            rc, calls, _ = self.run_with_load(0, 0, 3, 0, 0, answers=["5", "", ""])
+        self.assertEqual(rc, 0)
+        self.assertIn("--iterations must be at least --vus", errors.getvalue())
+        self.assertEqual(calls[4][1]["title"], "Load for fixture:")
+        [call] = self.fake_docker_calls()
+        self.assertEqual(self.sent_load(call), {})
+
+    def test_builder_run_without_a_summary_stops_before_docker(self) -> None:
+        self.write_job("fixture")
+        path = self.root / "fixture.yaml"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("  outputs:\n    summary:\n      path: summary.json\n", ""))
+        errors = io.StringIO()
+        with patch("sys.stderr", errors):
+            rc, calls, _ = self.run_with_load(0, 0, 1)
+        self.assertEqual(rc, 1)
+        self.assertIn("needs outputs.summary", errors.getvalue())
+        self.assertEqual(self.fake_docker_calls(), [])
+
+    def test_default_load_runs_without_a_summary(self) -> None:
+        self.write_job("fixture")
+        path = self.root / "fixture.yaml"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("  outputs:\n    summary:\n      path: summary.json\n", ""))
+        rc, _, _ = self.run_with_load(0, 0, 0)
+        self.assertEqual(rc, 0)
+
+    def custom_file(self, name: str) -> Path:
+        return self.root_options_dir() / "custom" / f"{name}.json"
+
+    def test_save_writes_the_recorded_scenario(self) -> None:
+        self.write_job("fixture")
+        output = io.StringIO()
+        rc, _, _ = self.run_with_load(0, 0, 3, 2, answers=["3", "2m", "my-load"], stdout=output)
+        self.assertEqual(rc, 0)
+        recorded = json.loads((self.root / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            json.loads(self.custom_file("my-load").read_text(encoding="utf-8")),
+            {"scenarios": {"default": recorded["punchLoad"]["scenario"]}},
+        )
+        self.assertEqual(
+            recorded["punchLoad"]["scenario"],
+            {"executor": "constant-vus", "vus": 3, "duration": "2m"},
+        )
+        self.assertIn("--config custom/my-load.json", output.getvalue())
+
+    def test_save_keeps_the_browser_option_the_script_recorded(self) -> None:
+        self.write_job("fixture")
+        recorded = {"executor": "constant-vus", "vus": 1, "duration": "1m"}
+        recorded["options"] = {"browser": {"type": "chromium"}}
+
+        real = self.root / "summary.json"
+
+        def write_summary(*args, **kwargs):
+            real.write_text(
+                json.dumps({"punchLoad": {"source": "parameters", "scenario": recorded}}),
+                encoding="utf-8",
+            )
+
+        from punch import menu
+
+        with patch.object(menu, "_recorded_scenario", return_value=recorded):
+            self.run_with_load(0, 0, 3, 2, answers=["1", "1m", "browser-load"])
+        saved = json.loads(self.custom_file("browser-load").read_text(encoding="utf-8"))
+        self.assertEqual(
+            saved["scenarios"]["default"]["options"], {"browser": {"type": "chromium"}}
+        )
+
+    def test_save_refuses_an_existing_name(self) -> None:
+        self.write_job("fixture")
+        custom = self.root_options_dir() / "custom"
+        custom.mkdir(parents=True)
+        existing = custom / "taken.json"
+        existing.write_text("keep", encoding="utf-8")
+        errors = io.StringIO()
+        with patch("sys.stderr", errors):
+            self.run_with_load(0, 0, 3, 2, answers=["3", "2m", "taken", ""])
+        self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
+        self.assertIn("already exists", errors.getvalue())
+
+    def test_save_refuses_an_invalid_name(self) -> None:
+        self.write_job("fixture")
+        errors = io.StringIO()
+        with patch("sys.stderr", errors):
+            self.run_with_load(0, 0, 3, 2, answers=["3", "2m", "../Evil", "ok-name"])
+        self.assertIn("use only a-z", errors.getvalue())
+        self.assertTrue(self.custom_file("ok-name").exists())
+        self.assertFalse((self.root_options_dir() / "Evil.json").exists())
+
+    def test_empty_name_skips_the_save(self) -> None:
+        self.write_job("fixture")
+        self.run_with_load(0, 0, 3, 2, answers=["3", "2m", ""])
+        self.assertFalse((self.root_options_dir() / "custom").exists())
+
+    def test_no_save_offer_after_a_quick_run(self) -> None:
+        self.write_job("fixture")
+        _, _, prompt = self.run_with_load(0, 0, 1)
+        prompt.assert_not_called()
+
+    def test_no_save_offer_after_a_failed_run(self) -> None:
+        self.write_job("fixture")
+        with patch.dict(os.environ, {"FAKE_DOCKER_EXIT_CODE": "1"}):
+            rc, _, prompt = self.run_with_load(0, 0, 3, 2, answers=["3", "2m"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(prompt.call_count, 2)
 
     SIZED_PRODUCER = {"iterationSeconds": 1, "maxSeconds": 270}
 
@@ -784,16 +1056,24 @@ class MenuTests(unittest.TestCase):
         return self.root / "state"
 
     def assertSizedRun(self, call: list[str], iterations: int, vus: int = 1) -> None:
-        sized = self.state_dir / "k6-config-producer.json"
-        self.assertRunsWithConfig(call, sized)
+        self.assertNotIn("--config", call)
+        variables = dict(part.split("=", 1) for part in call if part.startswith("PUNCH_LOAD"))
         self.assertEqual(
-            json.loads(sized.read_text(encoding="utf-8")), {"vus": vus, "iterations": iterations}
+            variables,
+            {
+                "PUNCH_LOAD": "parameters",
+                "PUNCH_LOAD_EXECUTOR": "shared-iterations",
+                "PUNCH_LOAD_VUS": str(vus),
+                "PUNCH_LOAD_ITERATIONS": str(iterations),
+                "PUNCH_LOAD_MAX_DURATION": "300s",
+            },
         )
+        self.assertFalse((self.state_dir / "k6-config-producer.json").exists())
 
-    def test_sized_run_writes_a_producer_config_without_asking(self) -> None:
+    def test_sized_run_passes_producer_parameters_without_asking(self) -> None:
         self.write_sized_pair()
         # top-level, job (producer=1), base URL (0), mode (size=1), preset (5-iterations=0)
-        rc, calls, text, prompt = self.run_sized(0, 1, 0, 1, 0)
+        rc, calls, text, prompt = self.run_sized(0, 1, 0, 1, 1)
         self.assertEqual(rc, 0)
         self.assertEqual(len(calls), 5)
         self.assertEqual(calls[3][0], ["Options as usual", "Size for a target job"])
@@ -801,11 +1081,13 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(
             calls[4][0],
             [
-                "5-iterations",
-                "5-vu-5m  (not estimable: consumer declares no sizing.iterationSeconds)",
+                "Default (1 iteration)",
+                "Quick check (5 iterations)",
+                "Preset file...",
+                "Build step by step...",
             ],
         )
-        self.assertEqual(calls[4][1]["title"], "Load options for consumer:")
+        self.assertEqual(calls[4][1]["title"], "Load for consumer:")
         self.assertEqual(calls[4][1]["cursor_index"], 0)
         prompt.assert_not_called()
         [call] = self.fake_docker_calls()
@@ -816,17 +1098,17 @@ class MenuTests(unittest.TestCase):
         )
         for line in (
             '[punch] sizing for consumer ("orders")',
-            "[punch] sizing producer for consumer (5-iterations)",
-            "  rows needed   : 5  (shared-iterations vus=1 iterations=5)",
+            "[punch] sizing producer for consumer (quick: shared-iterations: 5 iterations shared by 1 VU (max 5m))",
+            "  rows needed   : 5  (quick: shared-iterations: 5 iterations shared by 1 VU (max 5m))",
             "  margin 15%   : 6 producer iterations",
             "  producer VUS  : 1  (~6s of 270s budget)",
             '[punch] writing "orders" (sized for consumer)',
-            "[punch] orders ready (6 rows); run consumer next with 5-iterations.",
+            "[punch] orders ready (6 rows); run consumer next with --quick.",
         ):
             self.assertIn(line, text)
         self.assertNotIn("warning", text)
 
-    def test_target_preset_cursor_starts_on_the_target_config(self) -> None:
+    def test_target_baseline_sizes_the_producer_for_it(self) -> None:
         self.write_sized_pair()
         self.write_job(
             "consumer",
@@ -835,19 +1117,30 @@ class MenuTests(unittest.TestCase):
             sizing={"iterationSeconds": 2, "margin": 0.15},
             config="options/5-vu-5m.json",
         )
-        rc, calls, _, _ = self.run_sized(0, 1, 0, 1, 1, rows=863)
+        # target load picker: Default 0, Quick 1, Baseline 2
+        rc, calls, _, _ = self.run_sized(0, 1, 0, 1, 2, rows=863)
         self.assertEqual(rc, 0)
-        self.assertEqual(calls[4][1]["cursor_index"], 1)
+        self.assertEqual(calls[4][0][2], "Baseline (constant-vus: 5 VUs for 5m)")
+        self.assertEqual(calls[4][1]["cursor_index"], 0)
         [call] = self.fake_docker_calls()
         self.assertSizedRun(call, 863, vus=4)
 
-    def test_not_estimable_preset_re_asks(self) -> None:
+    def test_not_estimable_target_load_prints_the_reason_and_re_asks(self) -> None:
         self.write_sized_pair()
-        rc, calls, _, _ = self.run_sized(0, 1, 0, 1, 1, 0)
+        self.write_job(
+            "consumer",
+            forward=["BASE_URL"],
+            requires=["orders"],
+            sizing={"margin": 0.15},
+            config="options/5-vu-5m.json",
+        )
+        errors = io.StringIO()
+        with patch("sys.stderr", errors):
+            rc, calls, _, _ = self.run_sized(0, 1, 0, 1, 2, 1)
         self.assertEqual(rc, 0)
+        self.assertIn("consumer declares no sizing.iterationSeconds", errors.getvalue())
         self.assertEqual(len(calls), 6)
-        self.assertEqual(calls[5][1]["title"], "Load options for consumer:")
-        self.assertEqual(calls[5][1]["cursor_index"], 1)
+        self.assertEqual(calls[5][1]["title"], "Load for consumer:")
         [call] = self.fake_docker_calls()
         self.assertSizedRun(call, 6)
 
@@ -860,40 +1153,34 @@ class MenuTests(unittest.TestCase):
 
     def test_shortfall_warns_and_keeps_exit_code(self) -> None:
         self.write_sized_pair()
-        rc, _, text, _ = self.run_sized(0, 1, 0, 1, 0, rows=3)
+        rc, _, text, _ = self.run_sized(0, 1, 0, 1, 1, rows=3)
         self.assertEqual(rc, 0)
         self.assertIn('[punch] warning: "orders" has 3 rows; consumer needs 5', text)
-        self.assertIn("[punch] orders ready (3 rows); run consumer next with 5-iterations.", text)
+        self.assertIn("[punch] orders ready (3 rows); run consumer next with --quick.", text)
 
     def test_options_as_usual_keeps_preset_and_produce_prompt(self) -> None:
         self.write_sized_pair()
-        # mode (usual=0), options preset picker ("5-iterations" = 1 after the default)
-        rc, calls, text, prompt = self.run_sized(0, 1, 0, 0, 1)
+        # mode (usual=0), load picker (Preset file = 2), preset (5-iterations = 0)
+        rc, calls, text, prompt = self.run_sized(0, 1, 0, 0, 2, 0)
         self.assertEqual(rc, 0)
-        self.assertEqual(calls[4][0], ["Job default (script options)", "5-iterations", "5-vu-5m"])
+        self.assertEqual(calls[4][1]["title"], "Load for producer:")
+        self.assertEqual(calls[5][0], ["5-iterations", "5-vu-5m"])
         self.assertIn('Write "orders" data for consumer?', prompt.call_args_list[0].args[0])
         [call] = self.fake_docker_calls()
         self.assertRunsWithConfig(call, self.root_options_dir() / "5-iterations.json")
         self.assertNotIn("[punch] sizing", text)
 
-    def test_no_presets_means_no_mode_picker(self) -> None:
-        self.write_sized_pair(presets=False)
-        rc, calls, _, prompt = self.run_sized(0, 1, 0)
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(calls), 3)
-        prompt.assert_called_once()
-
     def test_switched_producer_gets_the_same_mode_picker(self) -> None:
         self.write_sized_pair()
         # top-level, job (consumer=0), producer picker (0), base URL (0), mode (1), preset (0)
-        rc, calls, text, prompt = self.run_sized(0, 0, 0, 0, 1, 0)
+        rc, calls, text, prompt = self.run_sized(0, 0, 0, 0, 1, 1)
         self.assertEqual(rc, 0)
         self.assertEqual(calls[4][0], ["Options as usual", "Size for a target job"])
         prompt.assert_not_called()
         [call] = self.fake_docker_calls()
         self.assertIn("/scripts/producer.js", call)
         self.assertSizedRun(call, 6)
-        self.assertIn("[punch] orders ready (6 rows); run consumer next with 5-iterations.", text)
+        self.assertIn("[punch] orders ready (6 rows); run consumer next with --quick.", text)
         self.assertNotIn("[punch] orders ready; run consumer next.", text)
 
     def test_target_picker_lists_each_sized_target(self) -> None:
@@ -910,14 +1197,14 @@ class MenuTests(unittest.TestCase):
             requires=["orders"],
             sizing={},
         )
-        # jobs sorted: consumer, other, producer=2; target picker other=1
-        rc, calls, text, _ = self.run_sized(0, 2, 0, 1, 1, 0, rows=5)
+        # jobs sorted: consumer, other, producer=2; target picker other=1; Quick check=1
+        rc, calls, text, _ = self.run_sized(0, 2, 0, 1, 1, 1, rows=5)
         self.assertEqual(rc, 0)
         self.assertEqual(calls[4][0], ['"orders" for consumer', '"orders" for other'])
         self.assertEqual(calls[4][1]["title"], "Size for which target?")
         [call] = self.fake_docker_calls()
         self.assertSizedRun(call, 5)  # other: margin 0
-        self.assertIn("[punch] orders ready (5 rows); run other next with 5-iterations.", text)
+        self.assertIn("[punch] orders ready (5 rows); run other next with --quick.", text)
 
     def write_chain(self, *, options: bool = True) -> None:
         """cart writes carts for orders; orders writes orders for status."""
@@ -933,7 +1220,7 @@ class MenuTests(unittest.TestCase):
             self.write_options("5-iterations", ITERATIONS_5)
             self.write_options("5-vu-5m", CONSTANT_5_VUS_5M)
 
-    def run_workflow_menu(self, *indices: int | None, inputs=("", "y")):
+    def run_workflow_menu(self, *indices: int | None, inputs=("", "y"), build=()):
         output = io.StringIO()
         by_script = {
             "/scripts/cart.js": "|".join(f"[DATA carts] {n}" for n in range(1, 8)),
@@ -942,7 +1229,7 @@ class MenuTests(unittest.TestCase):
         with patch.dict(os.environ, {"FAKE_DOCKER_STDOUT_BY_SCRIPT": json.dumps(by_script)}):
             # answers="": every delete prompt reads an empty line (no).
             with self.record_menus(*indices, answers="") as calls, patch("sys.stdout", output):
-                with patch("builtins.input", side_effect=list(inputs)):
+                with patch("builtins.input", side_effect=[*build, *inputs]):
                     rc = run_menu(
                         self.root, options_dir=self.root_options_dir(), state_dir=self.state_dir
                     )
@@ -953,7 +1240,7 @@ class MenuTests(unittest.TestCase):
 
     def test_workflow_menu_runs_a_sized_three_step_workflow(self) -> None:
         self.write_chain()
-        # top-level (Run workflow=1), cart (0), orders (0), status (0), 5-iterations (1)
+        # top-level (Run workflow=1), cart (0), orders (0), status (0), Quick check (1)
         rc, calls, text = self.run_workflow_menu(1, 0, 0, 0, 1)
         self.assertEqual(rc, 0)
         self.assertEqual(calls[0][0], ["Run job", "Run workflow", "Monitoring setup"])
@@ -963,26 +1250,27 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(calls[2][1]["title"], "Step 2, after cart:")
         self.assertEqual(calls[3][0], ["status  reads orders", "Done (2 steps)"])
         self.assertEqual(calls[3][1]["title"], "Step 3, after orders:")
-        self.assertEqual(calls[4][0], ["Job default (script options)", "5-iterations", "5-vu-5m"])
-        self.assertEqual(calls[4][1]["title"], "Load options for status (last step):")
+        self.assertEqual(calls[4][0][:2], ["Default (1 iteration)", "Quick check (5 iterations)"])
+        self.assertEqual(calls[4][1]["title"], "Load for status (last step):")
+        self.assertEqual(calls[4][1]["cursor_index"], 0)
         self.assertIn("[punch] no job reads what status writes; the workflow has 3 steps", text)
         for line in (
             "Punch workflow plan",
             "  step 1  cart    auto: sized for step 2 (7 iterations, 1 VU)  (writes carts)",
             "  step 2  orders  auto: sized for step 3 (6 iterations, 1 VU)  "
             "(reads carts from step 1; writes orders)",
-            "  step 3  status  5-iterations  (reads orders from step 2)",
+            "  step 3  status  quick: shared-iterations: 5 iterations shared "
+            "by 1 VU (max 5m)  (reads orders from step 2)",
             f"  BASE_URL  k6: {DEFAULT_BASE_URL}",
         ):
             self.assertIn(line, text)
         cart, orders, status = self.fake_docker_calls()
         self.assertIn("/scripts/cart.js", cart)
-        self.assertRunsWithConfig(cart, self.state_dir / "k6-config-cart.json")
-        self.assertRunsWithConfig(orders, self.state_dir / "k6-config-orders.json")
-        self.assertRunsWithConfig(status, self.root_options_dir() / "5-iterations.json")
+        self.assertSizedRun(cart, 7)
+        self.assertSizedRun(orders, 6)
+        self.assertEqual(self.sent_load(status)["PUNCH_LOAD_ITERATIONS"], "5")
+        self.assertNotIn("--config", status)
         self.assertIn(f"BASE_URL={DEFAULT_BASE_URL}", status)
-        self.assertEqual(self.read_state("k6-config-cart.json"), {"vus": 1, "iterations": 7})
-        self.assertEqual(self.read_state("k6-config-orders.json"), {"vus": 1, "iterations": 6})
         evidence = self.read_state("punch-workflow.json")
         self.assertTrue(evidence["passed"])
         self.assertEqual(
@@ -994,32 +1282,63 @@ class MenuTests(unittest.TestCase):
         # top-level (1), cart (0), orders (0), Done (1), 5-iterations (1)
         rc, calls, text = self.run_workflow_menu(1, 0, 0, 1, 1)
         self.assertEqual(rc, 0)
-        self.assertEqual(calls[4][1]["title"], "Load options for orders (last step):")
+        self.assertEqual(calls[4][1]["title"], "Load for orders (last step):")
         self.assertIn(
             "  step 1  cart    auto: sized for step 2 (6 iterations, 1 VU)  (writes carts)", text
         )
         self.assertEqual(len(self.fake_docker_calls()), 2)
 
-    def test_without_data_sizing_every_step_runs_the_picked_options(self) -> None:
+    def test_without_data_sizing_every_step_runs_the_picked_load(self) -> None:
         self.write_chain()
         rc, _calls, _text = self.run_workflow_menu(1, 0, 0, 0, 1, inputs=("n", "y"))
         self.assertEqual(rc, 0)
         calls = self.fake_docker_calls()
         self.assertEqual(len(calls), 3)
         for call in calls:
-            self.assertRunsWithConfig(call, self.root_options_dir() / "5-iterations.json")
+            self.assertEqual(self.sent_load(call)["PUNCH_LOAD_ITERATIONS"], "5")
+            self.assertNotIn("--config", call)
         self.assertFalse((self.state_dir / "k6-config-cart.json").exists())
 
-    def test_without_options_the_last_step_runs_its_job_default(self) -> None:
-        self.write_chain(options=False)
-        # top-level (1), cart (0), orders (0), status (0); no options picker without options
-        rc, calls, text = self.run_workflow_menu(1, 0, 0, 0)
+    def test_workflow_sizing_off_passes_named_loads_by_name(self) -> None:
+        self.write_options("5-vu-5m", CONSTANT_5_VUS_5M)
+        self.write_job("cart", produces={"carts": ["orders"]}, config="options/5-vu-5m.json")
+        self.write_job("orders", requires=["carts"], config="options/5-vu-5m.json")
+        # top-level, cart, orders, Baseline (2 with a baseline)
+        with patch("punch.menu.plan_workflow", wraps=plan_workflow) as planned:
+            rc, _calls, _text = self.run_workflow_menu(1, 0, 0, 2, inputs=("n", "n"))
         self.assertEqual(rc, 0)
-        self.assertEqual(len(calls), 4)
-        self.assertIn("  step 3  status  script options  (reads orders from step 2)", text)
+        self.assertEqual(planned.call_args.args[1], ["baseline", "baseline"])
+
+    def test_workflow_sizing_off_shares_a_built_load_object(self) -> None:
+        self.write_chain()
+        with patch("punch.menu.plan_workflow", wraps=plan_workflow) as planned:
+            # top-level, cart, orders, status, Build (3), executor constant-vus (2)
+            self.run_workflow_menu(1, 0, 0, 0, 3, 2, inputs=("n", "n"), build=("2", "1m"))
+        loads = planned.call_args.args[1]
+        self.assertEqual(len(loads), 3)
+        self.assertIs(loads[0], loads[2])
+        self.assertEqual(loads[0].name, "parameters")
+
+    def test_workflow_sizing_on_sizes_every_earlier_step(self) -> None:
+        self.write_chain()
+        with patch("punch.menu.plan_workflow", wraps=plan_workflow) as planned:
+            self.run_workflow_menu(1, 0, 0, 0, 1, inputs=("", "n"))
+        self.assertEqual(planned.call_args.args[1][:2], ["auto", "auto"])
+        self.assertEqual(planned.call_args.args[1][2].name, "quick")
+
+    def test_default_load_on_the_last_step_sizes_earlier_steps_for_it(self) -> None:
+        self.write_chain(options=False)
+        # top-level (1), cart (0), orders (0), status (0), Default (0)
+        rc, calls, text = self.run_workflow_menu(1, 0, 0, 0, 0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 5)
+        self.assertIn(
+            f"  step 3  status  {load_summary(DEFAULT_LOAD)}  (reads orders from step 2)", text
+        )
         # status's script options run 1 iteration: orders ceil(1 x 1.15) = 2, cart 3.
-        self.assertEqual(self.read_state("k6-config-orders.json"), {"vus": 1, "iterations": 2})
-        self.assertEqual(self.read_state("k6-config-cart.json"), {"vus": 1, "iterations": 3})
+        cart, orders, _ = self.fake_docker_calls()
+        self.assertSizedRun(orders, 2)
+        self.assertSizedRun(cart, 3)
         *_, status = self.fake_docker_calls()
         self.assertNotIn("--config", status)
 
