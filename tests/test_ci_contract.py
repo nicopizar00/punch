@@ -23,7 +23,7 @@ class CiContractTests(unittest.TestCase):
             self.fail(f"missing CI step: {description}")
 
         setup = index_of(
-            lambda step: step.get("uses") == "actions/setup-python@v5"
+            lambda step: step.get("uses") == "actions/setup-python@v7"
             and step.get("with", {}).get("python-version") == "3.11",
             "Python 3.11 setup",
         )
