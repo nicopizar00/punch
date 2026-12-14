@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import IO, Callable, Mapping, Sequence
+from typing import IO, Any, Callable, Mapping, Sequence
 
 from punch.job import DataProduct, K6Job, data_env_name
 from punch.load import DEFAULT_LOAD, Load, applied_load_failure, load_environment, load_parameters
@@ -297,6 +297,21 @@ def confirm_delete_consumed(
     return deleted
 
 
+def latency_text(summary: Mapping[str, Any]) -> str:
+    percentile = summary.get("latencyPercentile")
+    if isinstance(percentile, (int, float)) and not isinstance(percentile, bool):
+        value = summary.get("latencyMs")
+    else:
+        percentile = 90
+        value = summary.get("p90Ms")
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return "latency: n/a"
+    label = f"p{percentile:g} duration"
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f"{label}: {value:.1f} ms"
+    return f"{label}: n/a"
+
+
 def print_metrics(job: K6Job, stdout: IO[str] | None = None) -> None:
     """The headline numbers of the job's k6 summary, when it wrote one."""
     if job.summary_output is None or not job.summary_output.path.exists():
@@ -309,7 +324,7 @@ def print_metrics(job: K6Job, stdout: IO[str] | None = None) -> None:
     output.write(f"[punch] {job.name} metrics:\n")
     output.write(f"  requests    : {summary.get('totalRequests', '?')}\n")
     output.write(f"  error rate  : {summary.get('errorRate', 0) * 100:.2f}%\n")
-    output.write(f"  p90 duration: {summary.get('p90Ms', 0):.1f} ms\n")
+    output.write(f"  {latency_text(summary)}\n")
     output.write(f"  check pass  : {summary.get('checkPassRate', 0) * 100:.2f}%\n")
     output.write(f"  duration    : {summary.get('durationMs', 0) / 1000:.1f}s\n")
 

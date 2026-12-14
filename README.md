@@ -200,6 +200,13 @@ and `<script>.json`. CI uploads `reports/` as `performance-suite-reports`. Schem
 evidence rules: [validation.md](docs/jobs/validation.md).
 A menu workflow writes `reports/state/punch-workflow.json` instead.
 
+### Summary fields
+
+- `latencyPercentile` is the declared request latency percentile. The examples
+  use 90 for HTTP and 75 for browser.
+- `latencyMs` is that percentile in milliseconds, or `null` if k6 emits no
+  value for it. The HTML report and console show `n/a` for a missing value.
+
 ## Docs
 
 | Doc | For |

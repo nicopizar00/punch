@@ -1,7 +1,8 @@
 import http from 'k6/http';
 import { check } from 'k6';
 import { SharedArray } from 'k6/data';
-import { buildHtml, buildSummaryJson } from './support/report';
+import { HTTP_PERCENTILE, summaryTrendStatsFor, trendStat } from './support/percentiles';
+import { buildHtml, buildSummaryJson, type ReportMeta } from './support/report';
 
 const TARGET_BASE_URL = __ENV.TARGET_BASE_URL;
 if (!TARGET_BASE_URL) {
@@ -13,11 +14,12 @@ if (!TARGET_BASE_URL) {
 const BASE_URL = TARGET_BASE_URL;
 
 export const options = {
+  summaryTrendStats: summaryTrendStatsFor('http'),
   vus: 1,
   duration: '60s',
   thresholds: {
     http_req_failed: ['rate<0.60'],
-    http_req_duration: ['p(90)<2000'],
+    http_req_duration: [`${trendStat(HTTP_PERCENTILE)}<2000`],
     checks: ['rate>0.20'],
   },
 };
@@ -122,7 +124,13 @@ export default function () {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function handleSummary(data: any) {
-  const meta = { title: 'BFF Checkout Journey', testType: 'journey', targetUrl: BASE_URL };
+  const meta: ReportMeta = {
+    title: 'BFF Checkout Journey',
+    testType: 'journey',
+    targetUrl: BASE_URL,
+    channel: 'http',
+    percentile: HTTP_PERCENTILE,
+  };
   const summary = buildSummaryJson(data, meta);
   const stateContext = {
     ...summary,

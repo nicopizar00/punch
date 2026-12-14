@@ -1,4 +1,5 @@
 import { appliedLoad, type PunchLoad } from './load';
+import { trendStat, type Channel } from './percentiles';
 
 export interface SummaryJson {
   testSuite: string;
@@ -7,13 +8,16 @@ export interface SummaryJson {
   durationMs: number;
   totalRequests: number;
   errorRate: number;
-  p90Ms: number;
+  latencyPercentile: number;
+  latencyMs: number | null;
   checkPassRate: number;
   passed: boolean;
   punchLoad: PunchLoad | null;
 }
 
 export interface ReportMeta {
+  channel: Channel;
+  percentile: number;
   title: string;
   testType: string;
   targetUrl: string;
@@ -21,6 +25,7 @@ export interface ReportMeta {
 
 interface RequestMetrics {
   count: number;
+  rate: number | undefined;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   failed: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -30,24 +35,28 @@ interface RequestMetrics {
 // Protocol runs report http_*; k6 browser runs report browser_http_* and no
 // request counter, so their count is the failed rate's passes + fails.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function requestMetrics(metrics: any): RequestMetrics {
-  const prefix = metrics['http_req_duration'] || !metrics['browser_http_req_duration']
-    ? 'http'
-    : 'browser_http';
+function requestMetrics(metrics: any, channel: Channel): RequestMetrics {
+  const prefix = channel === 'http' ? 'http' : 'browser_http';
+  const counter = metrics[`${prefix}_reqs`]?.values;
   const failed = metrics[`${prefix}_req_failed`]?.values;
   const duration = metrics[`${prefix}_req_duration`]?.values;
-  const count = metrics[`${prefix}_reqs`]?.values?.count
+  const count = counter?.count
     ?? (failed ? (failed.passes ?? 0) + (failed.fails ?? 0) : 0);
-  return { count, failed, duration };
+  return { count, rate: counter?.rate, failed, duration };
+}
+
+function requestLatency(requests: RequestMetrics, percentile: number): number | null {
+  const value = requests.duration?.[trendStat(percentile)];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function buildSummaryJson(data: any, meta: ReportMeta): SummaryJson {
   const metrics = data.metrics ?? {};
-  const requests = requestMetrics(metrics);
+  const requests = requestMetrics(metrics, meta.channel);
   const errorRate = requests.failed?.rate ?? 1;
   const checkRate = metrics['checks']?.values?.rate ?? 0;
-  const p90 = requests.duration?.['p(90)'] ?? 0;
+  const latencyMs = requestLatency(requests, meta.percentile);
 
   // If k6 produced threshold evaluation results, base pass/fail on those.
   let passed: boolean | null = null;
@@ -66,8 +75,9 @@ export function buildSummaryJson(data: any, meta: ReportMeta): SummaryJson {
     }
   }
   if (passed === null) {
-    // No threshold results available — fall back to laxer p90 rules.
-    passed = errorRate < 0.10 && checkRate >= 0.90 && p90 < 1000;
+    // Without threshold results, use the error and check rates and any
+    // available latency at the declared percentile.
+    passed = errorRate < 0.10 && checkRate >= 0.90 && (latencyMs === null || latencyMs < 1000);
   }
   return {
     testSuite: meta.title,
@@ -76,7 +86,8 @@ export function buildSummaryJson(data: any, meta: ReportMeta): SummaryJson {
     durationMs: data.state?.testRunDurationMs ?? 0,
     totalRequests: requests.count,
     errorRate: errorRate,
-    p90Ms: p90,
+    latencyPercentile: meta.percentile,
+    latencyMs,
     checkPassRate: checkRate,
     passed,
     punchLoad: appliedLoad(),
@@ -98,13 +109,13 @@ export function buildHtml(data: any, meta: ReportMeta): string {
   const checks = collectChecks(data.root_group ?? {});
   const durationMs: number = data.state?.testRunDurationMs ?? 0;
 
-  const requests = requestMetrics(metrics);
+  const requests = requestMetrics(metrics, meta.channel);
   const httpReqs = requests.count;
-  const reqRate = ((metrics['http_reqs']?.values?.rate
+  const reqRate = ((requests.rate
     ?? (durationMs > 0 ? httpReqs / (durationMs / 1000) : 0)) as number).toFixed(2);
-  const p95 = ((requests.duration?.['p(95)'] ?? 0) as number).toFixed(2);
+  const latencyMs = requestLatency(requests, meta.percentile);
+  const latency = latencyMs === null ? 'n/a' : `${latencyMs.toFixed(2)} ms`;
   const avg = ((requests.duration?.avg ?? 0) as number).toFixed(2);
-  const p90 = ((requests.duration?.['p(90)'] ?? 0) as number).toFixed(2);
   const errorRate = (((requests.failed?.rate ?? 0) as number) * 100).toFixed(2);
   const checkRate = (((metrics['checks']?.values?.rate ?? 0) as number) * 100).toFixed(2);
 
@@ -167,7 +178,7 @@ ${thresholdRows.join('\n')}
     <tr><td>Total requests</td><td>${httpReqs}</td></tr>
     <tr><td>Request rate</td><td>${reqRate} req/s</td></tr>
     <tr><td>Avg response time</td><td>${avg} ms</td></tr>
-    <tr><td>p90 response time</td><td>${p90} ms</td></tr>
+    <tr><td>p${meta.percentile} response time</td><td>${latency}</td></tr>
     <tr><td>Error rate</td><td>${errorRate}%</td></tr>
     <tr><td>Check pass rate</td><td>${checkRate}%</td></tr>
   </table>

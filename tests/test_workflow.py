@@ -590,6 +590,26 @@ class RunTests(WorkflowCase):
         _code, text, _evidence = self.run_plan([AUTO, AUTO, self.iterations_5])
         self.assertIn("[punch] status metrics:\n  requests    : 5\n", text)
         self.assertIn("  duration    : 1.5s\n", text)
+        self.assertIn("  p90 duration: 12.5 ms\n", text)
+
+    def test_a_passing_step_prints_its_declared_latency(self) -> None:
+        self.write("status", requires=["orders"], sizing=STATUS_SIZING, summary="status.json")
+        (self.root / "status.json").write_text(
+            json.dumps(
+                {
+                    "totalRequests": 5,
+                    "errorRate": 0,
+                    "latencyPercentile": 75,
+                    "latencyMs": None,
+                    "checkPassRate": 1,
+                    "durationMs": 1500,
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.outcomes = self.passing()
+        _code, text, _evidence = self.run_plan([AUTO, AUTO, self.iterations_5])
+        self.assertIn("  p75 duration: n/a\n", text)
 
     def test_the_written_datasets_are_offered_for_deletion_once(self) -> None:
         self.outcomes = self.passing()

@@ -22,10 +22,13 @@
 
 import { browser } from 'k6/browser';
 import { check } from 'k6';
+import { BROWSER_PERCENTILE, summaryTrendStatsFor, trendStat } from './support/percentiles';
+import { buildHtml, buildSummaryJson, type ReportMeta } from './support/report';
 
 const BASE_URL = __ENV.TARGET_BASE_URL || 'http://gateway-api:3000';
 
 export const options = {
+  summaryTrendStats: summaryTrendStatsFor('browser'),
   scenarios: {
     smoke: {
       executor: 'shared-iterations',
@@ -38,7 +41,7 @@ export const options = {
   },
   thresholds: {
     checks: ['rate>0.99'],
-    browser_web_vital_lcp: ['p(95)<2500'],
+    browser_web_vital_lcp: [`${trendStat(BROWSER_PERCENTILE)}<2500`],
   },
 };
 
@@ -51,4 +54,19 @@ export default async function () {
   } finally {
     await page.close();
   }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function handleSummary(data: any) {
+  const meta: ReportMeta = {
+    title: 'k6 Browser Smoke Test',
+    testType: 'smoke',
+    targetUrl: BASE_URL,
+    channel: 'browser',
+    percentile: BROWSER_PERCENTILE,
+  };
+  return {
+    '/reports/browser-smoke-report.html': buildHtml(data, meta),
+    '/reports/browser-smoke.json': JSON.stringify(buildSummaryJson(data, meta), null, 2),
+  };
 }

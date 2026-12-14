@@ -20,6 +20,7 @@ from punch.execution import (
     ExecutionResult,
     build_compose_run_command,
     execute_job,
+    latency_text,
 )
 from punch.job import load_job
 from punch.load import (
@@ -44,6 +45,19 @@ for line in os.environ.get("FAKE_STDERR", "").split("|"):
         print(line, file=sys.stderr, flush=True)
 raise SystemExit(int(os.environ.get("FAKE_EXIT_CODE", "0")))
 """
+
+
+class LatencyTextTests(unittest.TestCase):
+    def test_summary_latency_formats(self) -> None:
+        for summary, expected in (
+            ({"latencyPercentile": 90, "latencyMs": 12.34}, "p90 duration: 12.3 ms"),
+            ({"latencyPercentile": 75, "latencyMs": None}, "p75 duration: n/a"),
+            ({"latencyPercentile": 75, "latencyMs": None, "p90Ms": 5}, "p75 duration: n/a"),
+            ({"p90Ms": 5}, "p90 duration: 5.0 ms"),
+            ({}, "latency: n/a"),
+        ):
+            with self.subTest(summary=summary):
+                self.assertEqual(latency_text(summary), expected)
 
 
 class TtyInput(io.StringIO):
