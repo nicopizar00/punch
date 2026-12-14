@@ -48,6 +48,16 @@ test("http channel reports its declared percentile", () => {
   assert.equal(summary.latencyMs, 106.98);
 });
 
+test("missing channel reads the HTTP duration", () => {
+  const { channel, ...meta } = httpMeta;
+  assert.equal(buildSummaryJson(httpData, meta).latencyMs, 106.98);
+});
+
+test("unknown channel reads the HTTP duration", () => {
+  const meta = { ...httpMeta, channel: "unknown" };
+  assert.equal(buildSummaryJson(mixedData, meta).latencyMs, 106.98);
+});
+
 test("browser channel reads browser_http_* even when http_* exists", () => {
   const summary = buildSummaryJson(mixedData, browserMeta);
   assert.equal(summary.latencyPercentile, 75);

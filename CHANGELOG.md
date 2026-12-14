@@ -29,6 +29,13 @@ Semantic Versioning.
 
 ### Changed
 
+- **Breaking:** summary JSON writes `latencyPercentile` and `latencyMs` in
+  place of `p90Ms`. When the trend lacks the selected percentile,
+  `latencyMs` is `null`. `ReportMeta` requires `channel` (`"http"` or
+  `"browser"`) and `percentile`. The HTML report shows one
+  `p<N> response time` row. The browser example uses the browser percentile
+  for its LCP threshold. Read `latencyPercentile` and `latencyMs`, with
+  `p90Ms` as the fallback for older summaries.
 - **Breaking:** every run applies one load (ADR 0008). `spec.k6.config` is
   renamed `spec.k6.baseline`; a job that still uses `spec.k6.config` fails to
   load with `spec.k6.config was renamed to spec.k6.baseline; rename the key`.

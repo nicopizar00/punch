@@ -36,7 +36,7 @@ interface RequestMetrics {
 // request counter, so their count is the failed rate's passes + fails.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function requestMetrics(metrics: any, channel: Channel): RequestMetrics {
-  const prefix = channel === 'http' ? 'http' : 'browser_http';
+  const prefix = channel === 'browser' ? 'browser_http' : 'http';
   const counter = metrics[`${prefix}_reqs`]?.values;
   const failed = metrics[`${prefix}_req_failed`]?.values;
   const duration = metrics[`${prefix}_req_duration`]?.values;
